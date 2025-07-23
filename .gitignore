@@ -1,0 +1,26 @@
+# Virtual environment
+venv/
+env/
+
+# Environment variables (SECRETS - NEVER COMMIT!)
+.env
+*.env
+
+# PyCharm files
+.idea/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Output files (temporary)
+test_output.json
+src/test_output.json
+
+# Log files
+*.log
