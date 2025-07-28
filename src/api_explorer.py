@@ -14,7 +14,7 @@ class APIExplorer:
         """Testing the "GET" method from requests - method retrieves data"""
         print("\n🔍 Testing GET request...")
         # Create Object Called Response that gets data from said website
-        response = requests.get(f"{self}/posts/1")
+        response = requests.get(f"{self.base_url}/posts/1")
         # Receive the status code. If it's 200, you can access website
         if response.status_code == 200:
             # Turn Response into JSON data than print results
