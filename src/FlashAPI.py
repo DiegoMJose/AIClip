@@ -1,7 +1,12 @@
 # src/main.py
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from src.analyzer import VideoAnalyzer
+from caption_generator import CaptionGenerator
 import uvicorn
+
+analyzer = VideoAnalyzer()
+captions = CaptionGenerator()
 
 # creating a variable of type class FastAPI
 app = FastAPI(title="Viral Clipper AI - Week 1", version="0.1.0")
@@ -31,7 +36,7 @@ def read_root():
     return {"message": "Viral Clipper AI - Week 1 API", "status": "learning"}
 
 
-# App will post to analyze-url
+# App will post information up to the "analyze-url" section of the website
 @app.post("/analyze-url")
 def analyze_video_url(video: VideoURL):
     """
@@ -41,31 +46,36 @@ def analyze_video_url(video: VideoURL):
     3. Return analysis
     """
 
-    # If I can't post to YouTube, or can't access it, I will raise HTTPException of 400
-    if "youtube.com" not in video.url and "youtu.be" not in video.url:
-        raise HTTPException(status_code=400, detail="Only YouTube URLs supported in Week 1")
-
-    # Will do a potential Analysis based off the info I gained from the class
-    fake_analysis = VideoInfo(
-        title="Sample Video Title",
-        duration=180,  # 3 minutes
-        views=50000,
-        engagement_score=7.5
-    )
-
-    # Create an array for video ID, that stores URL, and Analysis
-    video_id = len(fake_video_database) + 1
-    # Each Video, at Index video_id (starts at 1), has url, and an analysis based off analysis algorithm
-    fake_video_database[video_id] = {
-        "url": video.url,
-        "analysis": fake_analysis
-    }
-
-    return {
-        "video_id": video_id,
-        "analysis": fake_analysis,
-        "viral_potential": "HIGH" if fake_analysis.engagement_score > 7.0 else "LOW"
-    }
+    # Get all metadata using Analzyer Class, as well as calculate the engagement score. You than use Caption Generator to store generated caption
+    try:
+        metadata = analyzer.extract_metadata(video.url)
+        engagement_score = analyzer.calculate_engagement_score(metadata)
+        ai_captions = captions.generate_viral_caption(metadata)
+        # Information we aim to receive after accessing the website
+        analysis = VideoInfo(
+            title=metadata["title"],
+            duration=metadata["duration"],
+            views=metadata["view_count"],
+            engagement_score=engagement_score
+        )
+        # Upload the video to fake database
+        video_id = len(fake_video_database) + 1
+        fake_video_database[video_id] = {
+            "url": video.url,
+            "metadata": metadata,
+            "analysis": analysis
+        }
+        # Return information
+        return {
+            "video_id": video_id,
+            "analysis": analysis,
+            "viral_potential": "HIGH" if engagement_score > 5.0 else "LOW",
+            "ai_captions": ai_captions,
+            "raw_metadata": metadata
+        }
+    # Raise exception
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to analyze video: {str(e)}")
 
 
 # Get analysis based off already stored info, if you can't access throw error
