@@ -17,7 +17,7 @@ class CaptionGenerator:
         video_context = f"""
         Video Title: {video_metadata.get('title', 'Unknown')}
         Duration: {video_metadata.get('duration', 0)} seconds
-        Views: {video_metadata.get('Views', 0)}
+        Views: {video_metadata.get('view_count', 0)}
         Uploader: {video_metadata.get('uploader', 'Unknown')}
         Tags: {', '.join(video_metadata.get('tags', [])[:5])}
         """

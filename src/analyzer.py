@@ -11,7 +11,7 @@ class VideoAnalyzer:
             'no_warnings' : True,
             'extractaudio': False,
             'extract_flat': False,
-            'skip-download': True,
+            'skip_download': True,
         }
 
     # method to extract data. uses url, and Dict of type strings, as parameters
