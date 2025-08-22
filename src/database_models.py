@@ -1,0 +1,504 @@
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Boolean, Text, ForeignKey, JSON, Index
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker, joinedload
+from datetime import datetime, timezone
+import uuid
+
+# First line of code determining this database
+Base = declarative_base()
+
+
+# Table for various platforms
+class Platform(Base):
+    __tablename__ = 'platforms'
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(50), unique=True, nullable=False)
+    api_endpoint = Column(String(500))
+    rate_limit = Column(Integer, default=100)
+    is_active = Column(Boolean, default=True)
+
+    # Relationships
+    streamers = relationship("Streamer", back_populates="platform")
+    clip_performance = relationship("ClipPerformance", back_populates="platform")
+    # Index Queries
+    __table_args__ = (Index('idx_platform_active', 'is_active'),)
+
+
+# Table for Brand Creator. One Person might have multiple accounts
+class Creator(Base):
+    __tablename__ = 'creators'
+    ''' Every Class Needs an ID for a new Datatable'''
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(200), nullable=False)
+    display_name = Column(String(100))
+
+    # General information
+    primary_platform = Column(String(50))
+    total_cross_platform_followers = Column(Integer, default=0)
+    content_category = Column(JSON)
+    # Metadata
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
+    # Relations between other tables
+    platform_accounts = relationship("Streamer", back_populates="creator")
+    # Index Tables to make searching much faster
+    __table_args__ = (
+        Index('idx_creator_active', 'is_active'),
+        Index('idx_creator_updated', 'updated_at'))
+
+
+# Streamer class. Various different accounts underneath the same Creator
+class Streamer(Base):
+    __tablename__ = 'streamers'
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    creator_id = Column(String, ForeignKey('creators.id'), nullable=False)
+
+    # Platform specific information
+    platform_id = Column(String, ForeignKey('platforms.id'), nullable=False)
+    platform_name = Column(String(150), nullable=False)
+    platform_user_id = Column(String(200))
+    username = Column(String(200), nullable=False)
+    # Platform information
+    follower_count = Column(Integer, default=0)
+    average_viewers = Column(Integer, default=0)
+    subscriber_count = Column(Integer, default=0)
+    verification_status = Column(String(50))
+    # Account information
+    name = Column(String(200))
+    display_name = Column(String(200))
+    profile_image_url = Column(String(1000))
+    bio = Column(Text)
+    last_activity = Column(DateTime)
+    # Monitoring settings
+    is_active = Column(Boolean, default=True)
+    monitoring_enabled = Column(Boolean, default=True)
+    min_viral_threshold = Column(Float, default=5.0)
+    # Timestamps
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
+    # Relations between other charts
+    creator = relationship("Creator", back_populates="platform_accounts")
+    platform = relationship("Platform", back_populates="streamers")
+    streams = relationship("Stream", back_populates="streamer")
+    clips = relationship("Clip", back_populates="streamer")
+    video_queue = relationship("VideoQueue", back_populates="streamer")
+
+    __table_args__ = (
+        Index('idx_platform_username', 'platform_id', 'username', unique=True),
+        Index('idx_streamer_active', 'is_active'),
+        Index('idx_streamer_monitoring', 'monitoring_enabled'),
+        Index('idx_streamer_creator', 'creator_id'),
+        Index('idx_streamer_updated', 'updated_at')
+    )
+    '''Method that sets display name as the Creator username, or platform specific name.
+        Creator ID will link the different accounts of same creator/brand'''
+    def get_display_name(self):
+        return self.display_name or self.creator.display_name
+
+
+# Tells the AI if videos have been watched or not. We don't want duplicate videos regardless of platform
+class VideoQueue(Base):
+    __tablename__ = 'video_queue'
+    # Information when accessing the platform/creator
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    streamer_id = Column(String, ForeignKey('streamers.id'), nullable=False)
+    video_url = Column(String(1000), nullable=False)
+    platform_video_id = Column(String(200))
+    # Simple Process to determine if the video was processed, and how many clips were made
+    is_processed = Column(Boolean, default=False)  # False = unwatched, True = watched
+    clips_generated = Column(Integer, default=0)  # How many clips AI created from this video
+    # Simple Video Metadata
+    title = Column(String(500))
+    duration = Column(Integer)
+    upload_date = Column(DateTime)
+    thumbnail_url = Column(String(1000))
+    # Timestamps
+    discovered_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    processed_at = Column(DateTime)
+    # Relationships
+    streamer = relationship("Streamer", back_populates="video_queue")
+    clips = relationship("Clip", back_populates="source_video")
+
+    __table_args__ = (
+        Index('idx_queue_processed', 'is_processed'),
+        Index('idx_queue_streamer_processed', 'streamer_id', 'is_processed'),
+        Index('idx_queue_discovered', 'discovered_at')
+    )
+
+
+class Stream(Base):
+    __tablename__ = 'streams'
+    # Information when accessing the Streamer
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    streamer_id = Column(String, ForeignKey('streamers.id'), nullable=False)
+    platform_stream_id = Column(String(200))
+    # Stream information
+    title = Column(String(500))
+    category = Column(String(100))
+    is_live = Column(Boolean, default=False)
+    # Real-time metrics
+    current_viewers = Column(Integer, default=0)
+    peak_viewers = Column(Integer, default=0)
+    chat_messages_per_minute = Column(Float, default=0.0)
+    # Calculated metrics
+    average_viewers = Column(Integer, default=0)
+    total_duration = Column(Integer, default=0)
+    # Time-stamps
+    started_at = Column(DateTime)
+    ended_at = Column(DateTime)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # Relations between this class and others
+    streamer = relationship("Streamer", back_populates="streams")
+    clips = relationship("Clip", back_populates="stream")
+
+    __table_args__ = (
+        Index('idx_stream_live', 'is_live'),
+        Index('idx_stream_started', 'started_at'),
+        Index('idx_stream_streamer', 'streamer_id'))
+
+
+class Clip(Base):
+    __tablename__ = 'clips'
+    # Information about clips class
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    streamer_id = Column(String, ForeignKey('streamers.id'), nullable=False)
+    stream_id = Column(String, ForeignKey('streams.id'), nullable=True)
+    source_video_id = Column(String, ForeignKey('video_queue.id'), nullable=True)
+    # Metadata information regarding the clip
+    title = Column(String(500))
+    duration = Column(Integer, nullable=False)
+    start_time = Column(Integer, default=0)
+    end_time = Column(Integer)
+    # File Information Regarding Clip Path
+    file_path = Column(String(1000))
+    thumbnail_path = Column(String(1000))
+    file_size = Column(Integer)
+    # AI Calculated Information
+    ai_viral_score = Column(Float, default=0.0)
+    ai_confidence = Column(Float, default=0.0)
+    platform_format = Column(JSON)
+    # AI Suggested Information
+    ai_title = Column(String(250))
+    ai_captions = Column(JSON)  # Different AI Captions based off where I'll post
+    ai_hashtags = Column(JSON)
+    final_captions = Column(String(5000))
+    # Key Points detected that added this clip into the database
+    visual_features = Column(JSON)
+    audio_features = Column(JSON)
+    text_analysis = Column(JSON)
+    # Status of the clip
+    status = Column(String(50), default='pending')
+    reviewed_by = Column(DateTime)
+    notes = Column(Text)
+    # When the clip was created, and when the database was updated
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                        onupdate=lambda: datetime.now(timezone.utc))
+    # Relations
+    streamer = relationship("Streamer", back_populates="clips")
+    stream = relationship("Stream", back_populates="clips")
+    source_video = relationship("VideoQueue", back_populates="clips")
+    performance = relationship("ClipPerformance", back_populates="clip")
+    clip_connections = relationship("ClipConnection", foreign_keys='ClipConnection.clip_id', back_populates="clip")
+
+    __table_args__ = (
+        Index('idx_clips_viral_score', 'ai_viral_score'),
+        Index('idx_clips_status_created', 'status', 'created_at'),
+        Index('idx_clips_streamer', 'streamer_id'),
+        Index('idx_clips_created', 'created_at'),
+        Index('idx_clips_status', 'status'),
+    )
+
+
+class ClipConnection(Base):
+    __tablename__ = 'clip_connections'
+    # Information regarding different clips that connect
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id = Column(String, ForeignKey('clips.id'), nullable=False)
+    related_clip_id = Column(String, ForeignKey('clips.id'), nullable=False)
+    # Different Connections a Clip can have
+    relationship_type = Column(String(50))  # Same Video, Trend, Creator, etc
+    similarity_score = Column(Float, default=0.0)   # 0-1 determining how similar a video is
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # Relationships
+    clip = relationship("Clip", foreign_keys="ClipConnection.clip_id", back_populates='clip_connections')
+    related_clip = relationship("Clip", foreign_keys="ClipConnection.related_clip_id")
+
+    __table_args__ = (
+        Index('idx_connection_clip', 'clip_id'),
+        Index('idx_connection_related', 'related_clip_id'),
+        Index('idx_connection_type', 'relationship_type')
+    )
+
+
+class ClipPerformance(Base):
+    __tablename__ = 'clip_performance'
+    # Information based off Clip Performances
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id = Column(String, ForeignKey('clips.id'), nullable=False)
+    platform_id = Column(String, ForeignKey('platforms.id'), nullable=False)
+    platform_post_id = Column(String(200))  # Platform's post ID
+    # Clip Metrics
+    views = Column(Integer, default=0)
+    likes = Column(Integer, default=0)
+    comments = Column(Integer, default=0)
+    shares = Column(Integer, default=0)
+    saves = Column(Integer, default=0)
+    # Calculated Metrics
+    engagement_rate = Column(Float, default=0.0)  # Calculated Engagement Rate of the Video
+    viral_coefficient = Column(Float, default=0.0)  # shares/views
+    like_to_view_ratio = Column(Float, default=0.0)
+    comment_to_view_ratio = Column(Float, default=0.0)
+    share_to_view_ratio = Column(Float, default=0.0)
+    completion_rate = Column(Float, default=0.0)
+    # Performance over a period of time
+    views_24h = Column(Integer, default=0)
+    views_7d = Column(Integer, default=0)
+    peak_hourly_views = Column(Integer, default=0)
+    # Platform-specific information
+    algorithm_boost = Column(Boolean, default=False)
+    monetization_enabled = Column(Boolean, default=False)
+    revenue_generated = Column(Float, default=0.0)
+    # Timestamps
+    posted_at = Column(DateTime)
+    last_updated = Column(DateTime, default=lambda: datetime.now(timezone.utc),
+                          onupdate=lambda: datetime.now(timezone.utc))
+    # Relationships
+    clip = relationship("Clip", back_populates="performance")
+    platform = relationship("Platform", back_populates="clip_performance")
+
+    __table_args__ = (
+        Index('idx_performance_platform_views', 'platform_id', 'views'),
+        Index('idx_performance_clip', 'clip_id'),
+        Index('idx_performance_posted', 'posted_at'),
+        Index('idx_performance_engagement', 'engagement_rate'),
+    )
+
+
+''' Database utility functions. Various methods to have the engine properly running '''
+
+
+# Method to create the database engine. Defaults connection to database
+def create_database_engine(db_url: str = "postgresql+psycopg://localhost/viral_clipper_dev"):
+    engine = create_engine(db_url, echo=True)
+    return engine
+
+
+# Method to create all tables that I previously had coded above
+def create_tables(engine):
+    Base.metadata.create_all(engine)
+    print("✅ All tables created successfully!")
+
+
+# Creating a database session that executes queries
+def get_session(engine):
+    session = sessionmaker(bind=engine)
+    return session()
+
+
+# Method that gathers the analytical information of a Creator
+def get_creator_cross_platform_analytics(creator_id: str, session):
+    # Find the creator based off the ID
+    creator = session.query(Creator)\
+        .options(
+        joinedload(Creator.platform_accounts)
+        .joinedload(Streamer.platform),
+        joinedload(Creator.platform_accounts)
+        .joinedload(Streamer.clips)
+        .joinedload(Clip.performance))\
+        .filter_by(id=creator_id).first()
+    if not creator:
+        return None
+    # Analytical information
+    analytics = {
+        "creator_name": creator.name,
+        "total_followers": 0,
+        "platforms": {},
+        "cross_platform_viral_clips": 0,
+        "best_performing_platform": None
+    }
+    # Loops through the creators platform accounts
+    for account in creator.platform_accounts:
+        platform_name = account.platform.name
+        # After setting platform to the account platform name, you get access to all the youtubers clips
+        clips = account.clips
+        total_views = sum(sum(p.views for p in clip.performance) for clip in clips)
+        # Set analytical information we can possibly retrieve
+        analytics["platforms"][platform_name] = {
+            "username": account.username,
+            "followers": account.follower_count,
+            "total_clips": len(clips),
+            "total_views": total_views,
+            "avg_viral_score": sum(clip.ai_viral_score for clip in clips) / len(clips) if clips else 0
+        }
+
+        analytics["total_followers"] += account.follower_count
+
+        # Find best performing platform based off the total views and certain platform
+    platforms = analytics.get("platforms")
+    if platforms:
+        best_platform = max(platforms.items(), key=lambda x: x[1]["total_views"])
+        analytics["best_performing_platform"] = best_platform[0]
+
+    return analytics
+
+
+# Adding multiple platform accounts to specific creator
+def add_creator_with_accounts(creator_name: str, platform_accounts: list, session):
+    # Check if creator already exists
+    existing_creator = session.query(Creator).filter_by(name=creator_name).first()
+    if existing_creator:
+        print(f"👤 Creator {creator_name} already exists, skipping...")
+        return existing_creator
+
+    # Create the creator/brand
+    creator = Creator(name=creator_name)
+    session.add(creator)
+    session.flush()  # Get the creator ID
+
+    # Search through platform accounts
+    for account_data in platform_accounts:
+        platform = session.query(Platform).filter_by(name=account_data["platform"]).first()
+        if platform:
+            # Check if this username already exists on this platform
+            existing_streamer = session.query(Streamer).filter_by(
+                platform_id=platform.id,
+                username=account_data["username"]
+            ).first()
+
+            if not existing_streamer:
+                streamer = Streamer(
+                    creator_id=creator.id,
+                    platform_id=platform.id,
+                    platform_name=platform.name,
+                    username=account_data["username"],
+                    follower_count=account_data.get("followers", 0),
+                    display_name=account_data.get("display_name", account_data["username"])
+                )
+                session.add(streamer)
+                print(f"📱 Added {account_data['platform']} account: {account_data['username']}")
+            else:
+                print(f"📱 Account {account_data['username']} on {account_data['platform']} already exists, skipping...")
+
+    session.commit()
+    return creator
+
+
+def find_cross_platform_viral_patterns(creator_id: str, session):
+    """Find patterns in viral content across platforms for one creator"""
+    creator = session.query(Creator) \
+        .options(
+        joinedload(Creator.platform_accounts)
+        .joinedload(Streamer.platform),
+        joinedload(Creator.platform_accounts)
+        .joinedload(Streamer.clips)
+        .joinedload(Clip.performance)) \
+        .filter_by(id=creator_id).first()
+
+    if not creator:
+        return []
+    all_viral_clips = []
+    for account in creator.platform_accounts:
+        # Get viral clips from this platform based off specific creator ID. Viral score of 7 or above only
+        viral_clips = [clip for clip in account.clips if clip.ai_viral_score > 7.0]
+        # For every clip you gain the various information
+        for clip in viral_clips:
+            total_views = sum(p.views for p in clip.performance)
+            if total_views > 50000:  # Viral threshold
+                all_viral_clips.append({
+                    'clip': clip,
+                    'platform': account.platform.name,
+                    'views': total_views,
+                    'features': clip.visual_features
+                })
+    return all_viral_clips
+
+
+# Return all unwatched videos by my AI. is_processed=False so video hasn't been watched
+def get_unwatched_videos(streamer_id: str, session, limit: int = 10):
+    """Get videos that AI hasn't analyzed yet"""
+    return session.query(VideoQueue).filter_by(
+        streamer_id=streamer_id,
+        is_processed=False
+    ).limit(limit).all()
+
+
+# Once the video gets processed, Based off the various clips added, I add information based off the video
+def mark_video_as_processed(video_id: str, session, clips_created: int = 0):
+    """Mark video as analyzed by AI"""
+    video = session.query(VideoQueue).filter_by(id=video_id).first()
+    if video:
+        video.is_processed = True
+        video.processed_at = datetime.now(timezone.utc)
+        video.clips_generated = clips_created
+        session.commit()
+
+
+# Find connections based off relationship type
+def find_similar_clips(clip_id: str, session, theme_type: str = None):
+    """Find clips connected by theme/style using bidirectional connections"""
+    connections = session.query(ClipConnection).filter_by(clip_id=clip_id)
+
+    if theme_type:
+        connections = connections.filter_by(relationship_type=theme_type)
+
+    return connections.all()
+
+
+if __name__ == "__main__":
+    # Test database creation
+    try:
+        print("🏗️ Creating enhanced database schema...")
+        db_engine = create_database_engine()
+        create_tables(db_engine)
+
+        # Get a session
+        db_session = get_session(db_engine)
+
+        # Add sample platforms
+        platforms_data = [
+            {"name": "twitch", "api_endpoint": "https://api.twitch.tv/helix", "rate_limit": 800},
+            {"name": "youtube", "api_endpoint": "https://www.googleapis.com/youtube/v3", "rate_limit": 100},
+            {"name": "tiktok", "api_endpoint": "https://open-api.tiktok.com/platform", "rate_limit": 50},
+        ]
+
+        # Create platform objects
+        for platform_data in platforms_data:
+            existing_platform = db_session.query(Platform).filter_by(name=platform_data["name"]).first()
+            if not existing_platform:
+                test_platform = Platform(**platform_data)
+                db_session.add(test_platform)
+                print(f"📱 Added platform: {platform_data['name']}")
+            else:
+                print(f"📱 Platform {platform_data['name']} already exists, skipping...")
+
+        db_session.commit()
+        print("📱 Sample platforms added!")
+
+        # Example: Add KaiCenat with multiple platform accounts
+        print("👤 Adding KaiCenat with multiple accounts...")
+        add_creator_with_accounts("KaiCenat", [
+            {"platform": "twitch", "username": "kaicenat", "followers": 100000},
+            {"platform": "tiktok", "username": "kai_cenat", "followers": 5000000},
+            {"platform": "youtube", "username": "KaiCenatOfficial", "followers": 2000000}
+        ], db_session)
+
+        # Example: Add MrBeast
+        print("👤 Adding MrBeast with multiple accounts...")
+        add_creator_with_accounts("MrBeast", [
+            {"platform": "youtube", "username": "MrBeast", "followers": 200000000},
+            {"platform": "tiktok", "username": "mrbeast", "followers": 90000000},
+            {"platform": "twitch", "username": "MrBeast", "followers": 500000}
+        ], db_session)
+
+        print("✅ Sample creators and platforms added!")
+        db_session.close()
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        import traceback
+
+        traceback.print_exc()
