@@ -45,6 +45,7 @@ class Creator(Base):
     platform_accounts = relationship("Streamer", back_populates="creator")
     # Index Tables to make searching much faster
     __table_args__ = (
+        Index('idx_creator_creator', 'name'),
         Index('idx_creator_active', 'is_active'),
         Index('idx_creator_updated', 'updated_at'))
 
@@ -108,6 +109,9 @@ class VideoQueue(Base):
     streamer_id = Column(String, ForeignKey('streamers.id'), nullable=False)
     video_url = Column(String(1000), nullable=False)
     platform_video_id = Column(String(200))
+    content_type = Column(String(20), default='video')
+    parent_stream_id = Column(String, ForeignKey('streams.id'))
+    sequence_number = Column(Integer, nullable=True)
     # Simple Process to determine if the video was processed, and how many clips were made
     is_processed = Column(Boolean, default=False)  # False = unwatched, True = watched
     clips_generated = Column(Integer, default=0)  # How many clips AI created from this video
@@ -117,6 +121,8 @@ class VideoQueue(Base):
     upload_date = Column(DateTime)
     thumbnail_url = Column(String(1000))
     # Timestamps
+    stream_start_timestamp = Column(Integer, nullable=True)
+    stream_end_timestamp = Column(Integer, nullable=True)
     discovered_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     processed_at = Column(DateTime)
     # Relationships
@@ -126,7 +132,8 @@ class VideoQueue(Base):
     __table_args__ = (
         Index('idx_queue_processed', 'is_processed'),
         Index('idx_queue_streamer_processed', 'streamer_id', 'is_processed'),
-        Index('idx_queue_discovered', 'discovered_at')
+        Index('idx_queue_discovered', 'discovered_at'),
+        Index('idx_queue_stream_sequence', 'parent_stream_id', "sequence_number")
     )
 
 
@@ -436,6 +443,56 @@ def mark_video_as_processed(video_id: str, session, clips_created: int = 0):
         video.processed_at = datetime.now(timezone.utc)
         video.clips_generated = clips_created
         session.commit()
+
+
+def process_queue(session):
+    queue_items = session.query(VideoQueue).filter_by(is_processed=False).order_by(
+        VideoQueue.discovered_at
+    ).all()
+
+    for item in queue_items:
+        if item.content_type == 'video':
+               pass #   process_complete_video(item)
+        elif item.content_type == 'stream_segment':
+                pass #   process_stream_segment(item)
+    pass # TODO: Processes the queue and tells VideoQueue if its a stream_segement or video
+
+
+def get_connected_segments(stream_id, session):
+    return session.query(VideoQueue).filter_by(
+        parent_stream_id=stream_id,
+        is_processed=True
+    ).order_by(VideoQueue.sequence_number).all()
+
+
+def create_continuous_narrative(segments):
+    pass #TODO: Create continious narrative from clips, using queue numbers and stream ID
+
+
+# Live Stream Script
+def add_stream_segments(stream_id, streamer_id, session, segment_urls):
+    for i, segment_url in enumerate(segment_urls):
+        segment = VideoQueue(
+            streamer_id=streamer_id,
+            video_url=segment_url,
+            content_type='stream_segment',
+            parent_stream_id=stream_id,
+            sequence_number=i,
+            stream_start_timestamp=i * 1800,  # 30-minute segments
+            stream_end_timestamp=(i + 1) * 1800
+        )
+        session.add(segment)
+
+
+# Static Content Script
+def add_youtube_video(video_url, session, streamer_id):
+    video_queue_item = VideoQueue(
+        streamer_id=streamer_id,
+        video_url=video_url,
+        content_type='video',
+        # parent_stream_id=None, sequence_number=None
+    )
+    session.add(video_queue_item)
 
 
 # Find connections based off relationship type
