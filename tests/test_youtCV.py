@@ -5,15 +5,22 @@ Run with: python test_video_analyzer.py
 """
 
 import sys
-import os
 import json
 from pathlib import Path
 import tempfile
 import time
-from typing import Dict, Any
+import sys
+import os
+
+current_dir = Path(__file__).parent  # tests/
+project_root = current_dir.parent    # project/
+src_dir = project_root / "src"
+
+sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(src_dir))
 
 try:
-    from youtCV import VideoAnalyzer  # Assuming your file is named video_analyzer.py
+    from src.youtCV import VideoAnalyzer  # Assuming your file is named video_analyzer.py
 except ImportError as e:
     print(f"Error importing VideoAnalyzer: {e}")
     print("Make sure the file is in the same directory or adjust the import path.")
