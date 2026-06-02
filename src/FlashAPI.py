@@ -1,7 +1,7 @@
 # src/main.py
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from src.analyzer import VideoAnalyzer
+from src.youtCV import VideoAnalyzer
 from caption_generator import CaptionGenerator
 import uvicorn
 
