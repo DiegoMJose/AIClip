@@ -8,10 +8,10 @@ WHAT THIS DOES:
 6. User reports performance later
 7. AI learns from feedback
 
-SECTIONS YOU NEED TO CUSTOMIZE:
-- Search for "### REPLACE WITH YOUR AI MODEL ###"
-- These sections have placeholder AI logic
-- Replace with your trained models
+The ML judgment (ContentClassifier + ClipSuggestionEngine) lives in
+deeplearning.py and is imported below. This module is the orchestrator: it
+routes a URL to the right platform analyzer, runs the shared OpenCV/librosa
+measurements, hands the numbers to the ML, and persists the results.
 """
 
 import os
@@ -24,9 +24,6 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 
 # External libraries
-import numpy as np
-import cv2
-import librosa
 from sqlalchemy import create_engine, func, desc, and_, or_
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
@@ -43,398 +40,17 @@ from tiktCV import TikTokAnalyzer
 from youtCV import VideoAnalyzer
 from twitCV import TwitchAnalyzer
 
-
-# ============================================================================
-# AI MODEL - REPLACE THIS SECTION WITH YOUR TRAINED MODEL
-# ============================================================================
-
-class ContentClassifier:
-    """
-    Machine Learning model for content classification and viral prediction.
-
-    ### REPLACE WITH YOUR AI MODEL ###
-
-    Current implementation: Simple rule-based heuristics (PLACEHOLDER)
-
-    What YOU need to implement:
-    1. Load your trained model in __init__()
-    2. Extract features in _extract_features()
-    3. Predict content type in predict_content_type()
-    4. Predict viral score in calculate_viral_score()
-
-    Your model should be trained on data from the database:
-    - Features: visual_features + audio_features from Clip table
-    - Labels: content_category (what you labeled it as)
-    - Target: ai_viral_score (how viral it actually was)
-    """
-
-    def __init__(self):
-        """
-        Initialize your ML model here.
-
-        ### REPLACE WITH YOUR AI MODEL ###
-
-        Examples:
-
-        # For scikit-learn:
-        import joblib
-        self.content_model = joblib.load('models/content_classifier.pkl')
-        self.viral_model = joblib.load('models/viral_predictor.pkl')
-        self.label_encoder = joblib.load('models/label_encoder.pkl')
-
-        # For PyTorch:
-        import torch
-        self.model = ContentNet(input_size=15, num_classes=10)
-        self.model.load_state_dict(torch.load('models/content_model.pth'))
-        self.model.eval()
-
-        # For TensorFlow:
-        import tensorflow as tf
-        self.model = tf.keras.models.load_model('models/content_model')
-        """
-
-        # PLACEHOLDER: No real model loaded
-        self.model = None
-
-        # Define your content types
-        # CUSTOMIZE THIS based on what you want to detect
-        self.content_types = [
-            'reaction',          # Reacting to content
-            'gameplay',          # Playing games
-            'tutorial',          # Teaching/explaining
-            'commentary',        # Discussion/talking
-            'highlight',         # Best moments
-            'viral_moment',      # Clip-worthy specific moment
-            'chatting',          # Casual conversation
-            'irl',              # Real life content
-            'music',            # Music performance
-            'mixed_content'     # Multiple types
-        ]
-
-        print("⚠️  WARNING: Using placeholder AI model")
-        print("   Replace ContentClassifier with your trained model!")
-
-    def predict_content_type(self, analysis_results: Dict[str, Any]) -> str:
-        """
-        Predict what type of content this is.
-
-        ### REPLACE WITH YOUR AI MODEL ###
-
-        Args:
-            analysis_results: Dict containing:
-                {
-                    'metadata': {
-                        'title': str,
-                        'view_count': int,
-                        'duration': int,
-                        ...
-                    },
-                    'video_analysis': {
-                        'motion_analysis': {'avg_motion': float, ...},
-                        'brightness_stats': {'mean': float, ...},
-                        'scene_changes': {'count': int, ...},
-                        ...
-                    },
-                    'audio_analysis': {
-                        'summary': {'complexity_score': float, 'has_speech': bool, ...},
-                        'rhythm_analysis': {'estimated_tempo_bpm': float, ...},
-                        ...
-                    }
-                }
-
-        Returns:
-            Content type label (e.g., "reaction", "gameplay")
-
-        Implementation example:
-
-        # Extract features
-        features = self._extract_features(analysis_results)
-
-        # Get prediction from YOUR model
-        prediction = self.content_model.predict([features])[0]
-
-        # Decode label
-        content_type = self.label_encoder.inverse_transform([prediction])[0]
-
-        return content_type
-        """
-
-        # PLACEHOLDER IMPLEMENTATION - Replace with your model!
-        # This is just simple rule-based logic for demonstration
-
-        video = analysis_results.get('video_analysis', {})
-        audio = analysis_results.get('audio_analysis', {})
-        metadata = analysis_results.get('metadata', {})
-
-        # Extract some basic features
-        motion = video.get('motion_analysis', {}).get('avg_motion', 0)
-        has_speech = audio.get('summary', {}).get('has_speech', False)
-        tempo = audio.get('rhythm_analysis', {}).get('estimated_tempo_bpm', 0)
-        duration = metadata.get('duration', 0)
-
-        # Simple rules (NOT machine learning - just for testing)
-        if has_speech and motion > 50:
-            return "reaction"
-        elif motion > 60 and tempo > 100:
-            return "gameplay"
-        elif has_speech and motion < 30:
-            return "commentary"
-        elif duration < 60:
-            return "highlight"
-        else:
-            return "mixed_content"
-
-    def calculate_viral_score(self, metadata: Dict, analysis: Dict) -> float:
-        """
-        Predict viral potential (0-10 scale).
-
-        ### REPLACE WITH YOUR AI MODEL ###
-
-        Args:
-            metadata: Video metadata (views, likes, duration, etc.)
-            analysis: Combined video + audio analysis
-
-        Returns:
-            Float between 0.0 and 10.0 indicating viral potential
-
-        Implementation example:
-
-        # Extract features
-        features = self._extract_features_for_viral(metadata, analysis)
-
-        # Get prediction from YOUR regression model
-        score = self.viral_model.predict([features])[0]
-
-        # Ensure 0-10 range
-        return float(np.clip(score, 0, 10))
-        """
-
-        # PLACEHOLDER IMPLEMENTATION - Replace with your model!
-
-        score = 0.0
-
-        # Factor 1: Engagement metrics
-        views = metadata.get('view_count', 0)
-        likes = metadata.get('like_count', 0)
-        comments = metadata.get('comment_count', 0)
-
-        if views > 0:
-            engagement_rate = (likes + comments) / views
-            score += min(engagement_rate * 100, 3.0)
-
-        # Factor 2: Absolute numbers
-        if views > 100000:
-            score += 3.0
-        elif views > 50000:
-            score += 2.0
-        elif views > 10000:
-            score += 1.0
-
-        # Factor 3: Audio complexity
-        audio_complexity = analysis.get('audio_analysis', {}).get('summary', {}).get('complexity_score', 0)
-        score += audio_complexity * 2
-
-        # Factor 4: Visual activity
-        motion = analysis.get('video_analysis', {}).get('motion_analysis', {}).get('avg_motion', 0)
-        score += min(motion / 20, 2.0)
-
-        return min(max(score, 0.0), 10.0)
-
-    def _extract_features(self, analysis_results: Dict) -> List[float]:
-        """
-        Extract features for your ML model.
-
-        ### REPLACE WITH YOUR FEATURE EXTRACTION ###
-
-        This should match the features you used during training!
-
-        Example implementation:
-
-        features = []
-
-        # Video features
-        features.append(analysis['video_analysis']['motion_analysis']['avg_motion'])
-        features.append(analysis['video_analysis']['brightness_stats']['mean'])
-        features.append(analysis['video_analysis']['scene_changes']['count'])
-
-        # Audio features
-        features.append(analysis['audio_analysis']['rhythm_analysis']['estimated_tempo_bpm'])
-        features.append(analysis['audio_analysis']['summary']['complexity_score'])
-        features.append(int(analysis['audio_analysis']['summary']['has_speech']))
-
-        # Metadata features
-        features.append(analysis['metadata']['duration'])
-        features.append(analysis['metadata'].get('view_count', 0))
-
-        return features
-        """
-
-        # PLACEHOLDER - implement this based on your training
-        return []
-
-
-# ============================================================================
-# CLIP SUGGESTION ENGINE - Uses AI to suggest clips
-# ============================================================================
-
-class ClipSuggestionEngine:
-    """
-    Generates clip suggestions based on analysis results.
-
-    This uses the ContentClassifier to identify interesting moments.
-
-    ### YOU CAN CUSTOMIZE ###
-    - Add more suggestion strategies
-    - Change thresholds
-    - Add domain-specific rules
-    """
-
-    def __init__(self, classifier: ContentClassifier):
-        self.classifier = classifier
-
-    def generate_suggestions(self,
-                            metadata: Dict,
-                            video_analysis: Dict,
-                            audio_analysis: Dict,
-                            video_path: Path) -> List[Dict]:
-        """
-        Generate clip suggestions from video analysis.
-
-        Args:
-            metadata: Video metadata
-            video_analysis: OpenCV analysis results
-            audio_analysis: Librosa analysis results
-            video_path: Path to video file
-
-        Returns:
-            List of suggestion dicts, each containing:
-            {
-                'start_time': int,  # Seconds
-                'end_time': int,    # Seconds
-                'duration': int,    # Seconds
-                'content_type': str,
-                'viral_score': float,
-                'confidence': float,
-                'suggested_title': str,
-                'reason': str
-            }
-        """
-        suggestions = []
-
-        # Combine for AI classification
-        combined = {
-            'metadata': metadata,
-            'video_analysis': video_analysis,
-            'audio_analysis': audio_analysis
-        }
-
-        # Get overall predictions
-        content_type = self.classifier.predict_content_type(combined)
-        viral_score = self.classifier.calculate_viral_score(metadata, combined)
-
-        duration = metadata.get('duration', 0)
-
-        # Strategy 1: Entire video if short and high score
-        if duration <= 120 and viral_score >= 7.0:
-            suggestions.append({
-                'start_time': 0,
-                'end_time': duration,
-                'duration': duration,
-                'content_type': content_type,
-                'viral_score': viral_score,
-                'confidence': 0.9,
-                'suggested_title': metadata.get('title', 'Clip')[:50],
-                'reason': 'Short video with high viral potential',
-                'video_path': str(video_path)
-            })
-
-        # Strategy 2: Content-specific suggestions
-        if content_type == 'reaction':
-            # Reactions: First 60 seconds usually best
-            suggestions.append({
-                'start_time': 0,
-                'end_time': min(60, duration),
-                'duration': min(60, duration),
-                'content_type': 'reaction',
-                'viral_score': viral_score,
-                'confidence': 0.85,
-                'suggested_title': 'Initial Reaction',
-                'reason': 'Opening reactions are most engaging',
-                'video_path': str(video_path)
-            })
-
-            # If long, suggest middle too
-            if duration > 180:
-                mid = duration // 2
-                suggestions.append({
-                    'start_time': mid - 30,
-                    'end_time': mid + 30,
-                    'duration': 60,
-                    'content_type': 'reaction',
-                    'viral_score': viral_score * 0.9,
-                    'confidence': 0.75,
-                    'suggested_title': 'Peak Reaction',
-                    'reason': 'Middle segment often has peak reactions',
-                    'video_path': str(video_path)
-                })
-
-        # Strategy 3: Scene changes indicate new topics
-        scene_changes = video_analysis.get('scene_changes', {}).get('count', 0)
-        if scene_changes > 3 and duration > 180:
-            # Suggest clips around scene changes
-            num_clips = min(scene_changes, 5)
-            segment_length = duration / num_clips
-
-            for i in range(num_clips):
-                start = int(i * segment_length)
-                end = min(start + 60, duration)
-
-                suggestions.append({
-                    'start_time': start,
-                    'end_time': end,
-                    'duration': end - start,
-                    'content_type': content_type,
-                    'viral_score': viral_score * 0.8,
-                    'confidence': 0.70,
-                    'suggested_title': f'Segment {i+1}',
-                    'reason': 'Scene change - new topic/segment',
-                    'video_path': str(video_path)
-                })
-
-        # Strategy 4: High motion segments (action/gameplay)
-        avg_motion = video_analysis.get('motion_analysis', {}).get('avg_motion', 0)
-        if avg_motion > 50 and content_type in ['gameplay', 'highlight']:
-            suggestions.append({
-                'start_time': 0,
-                'end_time': min(90, duration),
-                'duration': min(90, duration),
-                'content_type': content_type,
-                'viral_score': viral_score,
-                'confidence': 0.88,
-                'suggested_title': 'High Action Moment',
-                'reason': 'High motion detected - action sequence',
-                'video_path': str(video_path)
-            })
-
-        # If no suggestions, at least suggest something
-        if not suggestions and viral_score >= 5.0:
-            suggestions.append({
-                'start_time': 0,
-                'end_time': min(60, duration),
-                'duration': min(60, duration),
-                'content_type': content_type,
-                'viral_score': viral_score,
-                'confidence': 0.65,
-                'suggested_title': metadata.get('title', 'Clip')[:50],
-                'reason': 'Opening segment',
-                'video_path': str(video_path)
-            })
-
-        return suggestions
+# Real ML stack (PyTorch) — judgment engine
+from deeplearning import ContentClassifier, ClipSuggestionEngine
 
 
 # ============================================================================
 # MAIN SYSTEM - User-Driven Analysis & Clip Management
+#
+# NOTE: ContentClassifier (PyTorch nets + FeatureExtractor) and
+# ClipSuggestionEngine now live in deeplearning.py and are imported above.
+# The placeholder heuristic versions that used to live here were removed in
+# Step 1 (Consolidate); this orchestrator drives the real ML.
 # ============================================================================
 
 class ProductionAnalyzer:
@@ -470,8 +86,8 @@ class ProductionAnalyzer:
         self.twitch = TwitchAnalyzer(api_keys['TWITCH_ID'], api_keys['TWITCH_SECRET'])
         self.tiktok = TikTokAnalyzer(api_keys['APIFY_API_KEY'])
 
-        # Initialize AI classifier
-        self.classifier = ContentClassifier()
+        # Initialize AI classifier (real PyTorch stack from deeplearning.py)
+        self.classifier = ContentClassifier(models_dir="./models")
 
         # Initialize suggestion engine
         self.suggestion_engine = ClipSuggestionEngine(self.classifier)
@@ -540,22 +156,25 @@ class ProductionAnalyzer:
             audio_bytesio = self._extract_audio(video_path, platform)
             print(f"   Audio extracted: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
 
-            # Step 5: Analyze video (OpenCV)
-            print("\n🎥 Step 4/5: Analyzing video (OpenCV)...")
-            video_analysis = self._analyze_video(video_path, platform)
-            print(f"   Motion: {video_analysis.get('motion_analysis', {}).get('avg_motion', 0):.1f}")
-            print(f"   Scene changes: {video_analysis.get('scene_changes', {}).get('count', 0)}")
+            # Step 5: Windowed analysis (ONE decode pass -> per-window feature timeline)
+            # Instead of one whole-video aggregate, the video is decoded a single
+            # time into a per-second timeline, then sliced into overlapping windows
+            # (30s window, 10s hop). Each window is a clip CANDIDATE with real
+            # start/end timestamps anchored on seconds.
+            print("\n🎥 Step 4/5: Analyzing video in windows (single-pass OpenCV + Librosa)...")
+            windowed = self._analyze_windowed(video_path, audio_bytesio, platform)
+            windows = windowed['windows']
+            scene_changes = windowed['scene_changes']
+            print(f"   Built {len(windows)} candidate windows")
+            print(f"   Scene changes detected: {len(scene_changes)}")
 
-            # Step 6: Analyze audio (Librosa)
-            print("\n🔊 Step 5/5: Analyzing audio (Librosa)...")
-            audio_analysis = self._analyze_audio(audio_bytesio, platform)
-            print(f"   Tempo: {audio_analysis.get('rhythm_analysis', {}).get('estimated_tempo_bpm', 0):.0f} BPM")
-            print(f"   Has speech: {audio_analysis.get('summary', {}).get('has_speech', False)}")
-
-            # Step 7: Generate suggestions
-            print("\n🤖 Generating AI suggestions...")
-            suggestions = self.suggestion_engine.generate_suggestions(
-                metadata, video_analysis, audio_analysis, video_path
+            # Step 6: Rank windows relative to THIS video's own distribution
+            # Content-only scoring (no engagement metadata leakage): each window is
+            # scored by the approval net's confidence, z-scored against the video's
+            # own windows, then deduplicated (NMS) and merged into distinct clips.
+            print("\n🤖 Step 5/5: Ranking windows (relative scoring + dedupe)...")
+            suggestions = self.suggestion_engine.rank_windows(
+                windows, metadata, video_path
             )
 
             print(f"\n✅ Analysis complete!")
@@ -582,8 +201,9 @@ class ProductionAnalyzer:
                     'url': url
                 },
                 'analysis': {
-                    'video': video_analysis,
-                    'audio': audio_analysis
+                    'video_info': windowed.get('video_info', {}),
+                    'scene_changes': scene_changes,
+                    'window_count': len(windows)
                 },
                 'suggested_clips': [self._format_suggestion(s) for s in suggestions],
                 'raw_suggestions': suggestions  # For approve_clip()
@@ -775,8 +395,13 @@ class ProductionAnalyzer:
         # Compare to prediction
         predicted_score = clip.ai_viral_score
 
-        # Calculate actual score (simple formula - customize this!)
-        actual_score = min((views / 10000) + (likes / 1000), 10.0)
+        # Calculate actual score RELATIVE to this creator's own baseline.
+        # Fixed thresholds (e.g. views/10000) are meaningless across creators of
+        # different sizes: 10k views is huge for a small streamer and tiny for a
+        # large one. Instead we score this clip against the median performance of
+        # the SAME creator's other clips, so the target the ML learns is
+        # "how well did this do FOR THIS creator", not an absolute view count.
+        actual_score = self._relative_performance_score(clip, views)
 
         print(f"\n📊 Performance tracked for: {clip.title}")
         print(f"   Predicted score: {predicted_score:.1f}/10")
@@ -786,6 +411,49 @@ class ProductionAnalyzer:
         # This data is now in the database for retraining your model!
 
         return performance.id
+
+    def _relative_performance_score(self, clip: Clip, views: int) -> float:
+        """
+        Score a clip's performance RELATIVE to its own creator's baseline.
+
+        Returns a 0-10 score where ~5.0 means "typical for this creator" and
+        higher means "outperformed this creator's usual clips". This is the
+        target the ML should learn — a within-creator rate, not an absolute
+        view count — so it transfers across creators of very different sizes.
+
+        Falls back to a neutral 5.0 when there's no baseline yet (the creator's
+        first tracked clip), so early data doesn't get a misleadingly extreme
+        score.
+        """
+        creator_id = clip.streamer.creator_id
+
+        # Gather views for all of THIS creator's clips that have performance data.
+        peer_views = [
+            p.views
+            for p in self.db.query(ClipPerformance)
+                .join(Clip, ClipPerformance.clip_id == Clip.id)
+                .join(Streamer, Clip.streamer_id == Streamer.id)
+                .filter(Streamer.creator_id == creator_id)
+                .all()
+            if p.views is not None
+        ]
+
+        # No baseline yet (this is the only / first record) -> neutral.
+        if len(peer_views) <= 1:
+            return 5.0
+
+        peer_views.sort()
+        n = len(peer_views)
+        mid = n // 2
+        median = peer_views[mid] if n % 2 else (peer_views[mid - 1] + peer_views[mid]) / 2
+
+        # Avoid divide-by-zero if the creator's median is 0.
+        if median <= 0:
+            return 5.0
+
+        # ratio of 1.0 (== median) maps to 5.0; 2x median maps to 10.0 (clamped).
+        ratio = views / median
+        return float(min(max(ratio * 5.0, 0.0), 10.0))
 
     # ========================================================================
     # DATA RETRIEVAL FUNCTIONS
@@ -932,23 +600,31 @@ class ProductionAnalyzer:
         elif platform == "tiktok":
             return self.tiktok.extract_audio_to_bytesio(video_path)
 
-    def _analyze_video(self, video_path: Path, platform: str) -> Dict:
-        """Analyze video using platform-specific analyzer"""
-        if platform == "youtube":
-            return self.youtube.analyze_video_opencv(video_path, sample_rate=2)
-        elif platform == "twitch":
-            return self.twitch.analyze_video_opencv(video_path, sample_rate=2)
-        elif platform == "tiktok":
-            return self.tiktok.analyze_video_opencv(video_path, sample_rate=2)
+    def _analyze_windowed(self, video_path: Path, audio_bytesio: io.BytesIO,
+                          platform: str) -> Dict:
+        """
+        Run the single-pass windowed analysis using the platform-specific analyzer.
 
-    def _analyze_audio(self, audio_bytesio: io.BytesIO, platform: str) -> Dict:
-        """Analyze audio using platform-specific analyzer"""
+        Returns {'video_info': {...}, 'scene_changes': [...], 'windows': [...]}.
+        Decodes the video ONCE into a per-second timeline, then slices it into
+        overlapping 30s/10s windows with per-window video + audio features.
+        """
         if platform == "youtube":
-            return self.youtube.analyze_audio_librosa(audio_bytesio)
+            analyzer = self.youtube
         elif platform == "twitch":
-            return self.twitch.analyze_audio_librosa(audio_bytesio)
+            analyzer = self.twitch
         elif platform == "tiktok":
-            return self.tiktok.analyze_audio_librosa(audio_bytesio)
+            analyzer = self.tiktok
+        else:
+            raise ValueError(f"Unsupported platform: {platform}")
+
+        return analyzer.analyze_windowed(
+            video_path,
+            audio_bytesio,
+            window_seconds=30.0,
+            hop_seconds=10.0,
+            sample_fps=2.0
+        )
 
     def _save_pending_analysis(self, url: str, platform: str, metadata: Dict,
                                video_path: Path, suggestions: List[Dict]) -> str:

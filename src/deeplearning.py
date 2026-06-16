@@ -813,6 +813,129 @@ class ClipSuggestionEngine:
         """
         self.classifier = classifier
 
+    # ===========================================
+    # WINDOWED RANKING  (preferred path)
+    # Ranks pre-built candidate windows from BaseAnalyzer.build_windows.
+    # Content-only scoring (no engagement leak) + within-video relative
+    # scoring + non-maximum suppression + adjacent merge.
+    # ===========================================
+
+    def rank_windows(
+        self,
+        windows: List[Dict[str, Any]],
+        metadata: Dict[str, Any],
+        video_path: Path,
+        top_k: int = 10,
+        overlap_threshold: float = 0.5,
+        merge_adjacent: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Rank pre-built candidate windows into a clip worklist.
+
+        Scoring is CONTENT-ONLY (no engagement metadata): a brand-new clip has no
+        views/likes, so each window's strength comes from the content nets only
+        (the approval net's clip-worthiness confidence). Windows are then scored
+        RELATIVE to this video's own distribution (a window is "hot" only if it
+        stands out *within this video*), de-duplicated via non-maximum
+        suppression, optionally merged when several hot windows are adjacent, and
+        the top_k returned -- each with real start_time/end_time for the clipper.
+        """
+        if not windows:
+            return []
+
+        scored: List[Dict[str, Any]] = []
+        for w in windows:
+            va = w.get("video_analysis", {})
+            aa = w.get("audio_analysis", {})
+            # Skip windows we couldn't fully analyze (e.g. too-short audio sliver).
+            if not va or not aa:
+                continue
+
+            content_type = self.classifier.predict_content_type({
+                "metadata": metadata, "video_analysis": va, "audio_analysis": aa
+            })
+            approved, confidence = self.classifier.predict_approval(va, aa)
+            features = self.classifier.get_features_for_storage(va, aa)
+
+            scored.append({
+                "start_time": w["start_time"],
+                "end_time": w["end_time"],
+                "duration": w["duration"],
+                "content_type": content_type,
+                "raw_score": float(confidence),   # 0-1, content-only
+                "ml_approved": bool(approved),
+                "confidence": float(confidence),
+                "suggested_title": metadata.get("title", "Clip")[:50],
+                "video_path": str(video_path),
+                "strategy": "windowed",
+                "visual_features": features["visual_features"],
+                "audio_features": features["audio_features"],
+            })
+
+        if not scored:
+            return []
+
+        # --- Relative scoring: compare each window against THIS video's own
+        #     distribution (z-score -> mapped into 0-10). "Hot for this video". ---
+        raw = np.array([s["raw_score"] for s in scored])
+        mean, std = float(raw.mean()), float(raw.std())
+        for s in scored:
+            z = (s["raw_score"] - mean) / std if std > 1e-6 else 0.0
+            s["viral_score"] = float(min(max((z + 3.0) / 6.0 * 10.0, 0.0), 10.0))
+            s["reason"] = self._explain(s, z)
+
+        # --- Non-maximum suppression: drop near-duplicate overlapping windows. ---
+        scored.sort(key=lambda x: x["viral_score"], reverse=True)
+        kept: List[Dict[str, Any]] = []
+        for cand in scored:
+            if all(self._overlap(cand, k) < overlap_threshold for k in kept):
+                kept.append(cand)
+
+        # --- Merge adjacent kept windows that touch/overlap into one clip. ---
+        if merge_adjacent:
+            kept = self._merge_adjacent(kept)
+
+        kept.sort(key=lambda x: x["viral_score"], reverse=True)
+        return kept[:top_k]
+
+    @staticmethod
+    def _overlap(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+        """Intersection-over-union of two time spans (0..1)."""
+        s = max(a["start_time"], b["start_time"])
+        e = min(a["end_time"], b["end_time"])
+        inter = max(0.0, e - s)
+        union = (a["end_time"] - a["start_time"]) + (b["end_time"] - b["start_time"]) - inter
+        return inter / union if union > 0 else 0.0
+
+    def _merge_adjacent(self, suggestions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Fuse kept windows whose spans touch/overlap into single longer clips."""
+        if not suggestions:
+            return suggestions
+        ordered = sorted(suggestions, key=lambda x: x["start_time"])
+        merged = [dict(ordered[0])]
+        for cur in ordered[1:]:
+            last = merged[-1]
+            if cur["start_time"] <= last["end_time"]:  # touching / overlapping
+                stronger = cur if cur["viral_score"] > last["viral_score"] else last
+                last["end_time"] = max(last["end_time"], cur["end_time"])
+                last["duration"] = last["end_time"] - last["start_time"]
+                last["viral_score"] = stronger["viral_score"]
+                last["confidence"] = stronger["confidence"]
+                last["content_type"] = stronger["content_type"]
+                last["ml_approved"] = last["ml_approved"] or cur["ml_approved"]
+                last["reason"] = stronger.get("reason", last.get("reason", ""))
+            else:
+                merged.append(dict(cur))
+        return merged
+
+    @staticmethod
+    def _explain(s: Dict[str, Any], z: float) -> str:
+        rel = ("well above" if z >= 1.0 else
+               "above" if z > 0 else
+               "below" if z > -1 else "well below")
+        return (f"{s['content_type']} moment, {rel} this video's average "
+                f"(clip-worthiness {s['confidence']:.0%})")
+
     def generate_suggestions(
         self,
         metadata: Dict[str, Any],
