@@ -42,6 +42,7 @@ from twitCV import TwitchAnalyzer
 
 # Real ML stack (PyTorch) — judgment engine
 from deeplearning import ContentClassifier, ClipSuggestionEngine
+from transcriber import Transcriber
 
 
 # ============================================================================
@@ -91,6 +92,11 @@ class ProductionAnalyzer:
 
         # Initialize suggestion engine
         self.suggestion_engine = ClipSuggestionEngine(self.classifier)
+
+        # Whisper "words" sensor. Construction is cheap (model loads lazily on
+        # first transcription). If faster-whisper isn't installed, transcription
+        # is skipped gracefully and ranking falls back to content-only.
+        self.transcriber = Transcriber(model_size="base")
 
         print("✅ ProductionAnalyzer initialized")
         print(f"   Storage: {self.storage_dir}")
@@ -176,6 +182,24 @@ class ProductionAnalyzer:
             suggestions = self.suggestion_engine.rank_windows(
                 windows, metadata, video_path
             )
+
+            # Step 7: Two-pass refinement with Whisper (cheap-filter-first).
+            # Pass 1 (above) ranked on cheap content features and picked the
+            # shortlist. Now transcribe ONLY that shortlist (VAD skips dead air /
+            # wordless hype) and let the words re-rank it (bounded, relative).
+            # Degrades gracefully to content-only if faster-whisper isn't installed.
+            print("\n🗣️  Transcribing shortlist (Whisper + VAD)...")
+            try:
+                self.transcriber.transcribe_candidates(suggestions, audio_bytesio)
+                suggestions = self.suggestion_engine.enrich_with_transcripts(suggestions)
+                print(f"   Refined {len(suggestions)} clips with transcripts")
+            except ImportError as e:
+                # faster-whisper not installed -> expected, content-only ranking.
+                print(f"   ⚠️  Transcription unavailable, content-only ranking: {e}")
+            except Exception as e:
+                # Any other transcription failure is non-fatal: keep the
+                # content-only ranking rather than failing the whole analysis.
+                print(f"   ⚠️  Transcription failed, content-only ranking: {e}")
 
             print(f"\n✅ Analysis complete!")
             print(f"   Found {len(suggestions)} potential clips")

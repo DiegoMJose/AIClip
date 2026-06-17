@@ -936,6 +936,87 @@ class ClipSuggestionEngine:
         return (f"{s['content_type']} moment, {rel} this video's average "
                 f"(clip-worthiness {s['confidence']:.0%})")
 
+    # ------------------------------------------------------------------
+    # Pass 2: refine the shortlist's ranking using Whisper transcripts.
+    # ------------------------------------------------------------------
+    def enrich_with_transcripts(
+        self,
+        suggestions: List[Dict[str, Any]],
+        transcript_key: str = "transcript",
+        max_nudge: float = 1.5,
+    ) -> List[Dict[str, Any]]:
+        """
+        Two-pass ranking, Pass 2: let the WORDS refine the content-only ranking.
+
+        rank_windows (Pass 1) ranks every window on cheap content features and
+        returns the shortlist. The Transcriber then transcribes only that shortlist
+        and attaches a speech-feature dict under suggestion[transcript_key]. This
+        method converts those words into a BOUNDED, RELATIVE adjustment to
+        viral_score and re-sorts:
+
+          - relative: each window's speech signal is z-scored against the
+            SHORTLIST's own distribution (consistent with "hot for this video").
+          - bounded: capped at +/- max_nudge points, so words refine but never
+            dominate the content score. The speech path is an untrained heuristic
+            until Step 5, and some viral moments are action (no words), so we do
+            NOT overtrust speech.
+
+        The raw speech features are also carried onto each suggestion so Step 5
+        training can fold them into the net input later. If nothing was
+        transcribed, this is a no-op.
+        """
+        if not suggestions:
+            return suggestions
+
+        # Default to a blank no-speech dict where a transcript is absent.
+        feats = [s.get(transcript_key) or {} for s in suggestions]
+
+        # No speech anywhere -> nothing to refine.
+        if not any(f.get("has_speech") for f in feats):
+            return suggestions
+
+        # Per-window component signals (heuristic, tunable).
+        density = np.array([float(f.get("words_per_second", 0.0)) for f in feats])
+        emphasis = np.array([float(f.get("question_count", 0)) +
+                             float(f.get("exclamation_count", 0)) for f in feats])
+        variety = np.array([float(f.get("unique_word_ratio", 0.0)) for f in feats])
+
+        def _z(arr: np.ndarray) -> np.ndarray:
+            m, sd = float(arr.mean()), float(arr.std())
+            return (arr - m) / sd if sd > 1e-6 else np.zeros_like(arr)
+
+        # Weighted blend of relative component z-scores (~unit scale after /2.5).
+        combined = (1.0 * _z(density) + 1.0 * _z(emphasis) + 0.5 * _z(variety)) / 2.5
+
+        for s, f, c in zip(suggestions, feats, combined):
+            nudge = float(min(max(float(c), -1.0), 1.0) * max_nudge)
+            base = float(s.get("viral_score", 0.0))
+            s["content_score"] = base          # keep the content-only score visible
+            s["speech_nudge"] = nudge
+            s["viral_score"] = float(min(max(base + nudge, 0.0), 10.0))
+            # Carry speech features forward (display + Step 5 training).
+            s["has_speech"] = bool(f.get("has_speech", False))
+            s["word_count"] = int(f.get("word_count", 0))
+            s["words_per_second"] = float(f.get("words_per_second", 0.0))
+            s["reason"] = self._append_speech_reason(s.get("reason", ""), f, nudge)
+
+        suggestions.sort(key=lambda x: x["viral_score"], reverse=True)
+        return suggestions
+
+    @staticmethod
+    def _append_speech_reason(reason: str, feats: Dict[str, Any], nudge: float) -> str:
+        if not feats.get("has_speech"):
+            note = "no speech"
+        else:
+            bits = [f"{feats.get('word_count', 0)} words"]
+            if feats.get("question_count") or feats.get("exclamation_count"):
+                bits.append("with hooks")
+            note = ", ".join(bits)
+        direction = ("boosted by speech" if nudge > 0.05 else
+                     "lowered (weak speech)" if nudge < -0.05 else
+                     "speech neutral")
+        return f"{reason}; {direction} ({note})"
+
     def generate_suggestions(
         self,
         metadata: Dict[str, Any],
