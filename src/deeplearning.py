@@ -820,14 +820,62 @@ class ClipSuggestionEngine:
     # scoring + non-maximum suppression + adjacent merge.
     # ===========================================
 
+    @staticmethod
+    def gate_presence(windows: List[Dict[str, Any]],
+                      scene_changes: Optional[List[float]] = None,
+                      drop_pct: float = 0.20) -> List[Dict[str, Any]]:
+        """
+        PRESENCE-UNION gate — decides which windows get rich analysis WITHOUT
+        deciding importance. Keep a window if it shows ANY presence:
+            speech  OR  a scene change  OR  motion above the video's low floor
+            OR  audio energy above the low floor.
+        Drop ONLY dead air (low on *everything*). This is the safe gate: quiet-but-
+        real moments (awkward pauses, interviews, deadpan lines) survive to the
+        sensors — the (eventually trained) ranker decides importance, not the gate.
+
+        Floors are RELATIVE to this video (drop_pct percentile), so it adapts to
+        each video instead of using fixed thresholds.
+        """
+        if not windows:
+            return windows
+        # Too few windows (short video, e.g. a TikTok) -> nothing to gate: the
+        # whole short clip IS the candidate, and relative floors are meaningless
+        # with so few samples. Keep them all.
+        if len(windows) < 5:
+            return windows
+        scene_changes = scene_changes or []
+
+        def motion(w):
+            return float(w.get("video_analysis", {}).get("motion_analysis", {}).get("avg_motion", 0.0))
+
+        def energy(w):
+            return float(w.get("audio_analysis", {}).get("energy_analysis", {}).get("rms_mean", 0.0))
+
+        def speech(w):
+            return bool(w.get("audio_analysis", {}).get("activity_analysis", {}).get("is_predominantly_speech", False))
+
+        motions = [motion(w) for w in windows]
+        energies = [energy(w) for w in windows]
+        m_floor = float(np.percentile(motions, drop_pct * 100)) if motions else 0.0
+        e_floor = float(np.percentile(energies, drop_pct * 100)) if energies else 0.0
+
+        kept = []
+        for w in windows:
+            scene = any(w["start_time"] <= sc < w["end_time"] for sc in scene_changes)
+            alive = speech(w) or scene or motion(w) >= m_floor or energy(w) >= e_floor
+            if alive:
+                kept.append(w)
+        return kept
+
     def rank_windows(
         self,
         windows: List[Dict[str, Any]],
         metadata: Dict[str, Any],
         video_path: Path,
         top_k: int = 10,
-        overlap_threshold: float = 0.5,
-        merge_adjacent: bool = True,
+        overlap_threshold: float = 0.2,
+        merge_adjacent: bool = False,
+        max_clip_seconds: float = 90.0,
     ) -> List[Dict[str, Any]]:
         """
         Rank pre-built candidate windows into a clip worklist.
@@ -884,16 +932,23 @@ class ClipSuggestionEngine:
             s["viral_score"] = float(min(max((z + 3.0) / 6.0 * 10.0, 0.0), 10.0))
             s["reason"] = self._explain(s, z)
 
-        # --- Non-maximum suppression: drop near-duplicate overlapping windows. ---
+        # --- Non-maximum suppression: keep the best windows, dropping any that
+        #     overlap an already-kept one. overlap_threshold is LOW (0.2) so the
+        #     survivors are effectively DISTINCT, non-overlapping clips -- not a
+        #     run of near-duplicates that a later merge could chain into one blob.
         scored.sort(key=lambda x: x["viral_score"], reverse=True)
         kept: List[Dict[str, Any]] = []
         for cand in scored:
             if all(self._overlap(cand, k) < overlap_threshold for k in kept):
                 kept.append(cand)
 
-        # --- Merge adjacent kept windows that touch/overlap into one clip. ---
+        # --- Optional, LENGTH-CAPPED merge of adjacent hot windows. OFF by
+        #     default: the old unbounded chain-merge fused every contiguous
+        #     window into one segment-long blob (which also defeats
+        #     cheap-filter-first downstream). When enabled, a merged clip can
+        #     never exceed max_clip_seconds, so a blob is impossible.
         if merge_adjacent:
-            kept = self._merge_adjacent(kept)
+            kept = self._merge_adjacent(kept, max_clip_seconds=max_clip_seconds)
 
         kept.sort(key=lambda x: x["viral_score"], reverse=True)
         return kept[:top_k]
@@ -907,15 +962,24 @@ class ClipSuggestionEngine:
         union = (a["end_time"] - a["start_time"]) + (b["end_time"] - b["start_time"]) - inter
         return inter / union if union > 0 else 0.0
 
-    def _merge_adjacent(self, suggestions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Fuse kept windows whose spans touch/overlap into single longer clips."""
+    def _merge_adjacent(self, suggestions: List[Dict[str, Any]],
+                        max_clip_seconds: float = 90.0,
+                        gap_tolerance: float = 1.0) -> List[Dict[str, Any]]:
+        """
+        Fuse adjacent/overlapping kept windows into longer clips -- but ONLY while
+        the result stays within max_clip_seconds. The length cap is the safety
+        that makes a segment-long blob impossible: once a merged clip would exceed
+        the cap, we stop and start a new clip instead of chaining further.
+        """
         if not suggestions:
             return suggestions
         ordered = sorted(suggestions, key=lambda x: x["start_time"])
         merged = [dict(ordered[0])]
         for cur in ordered[1:]:
             last = merged[-1]
-            if cur["start_time"] <= last["end_time"]:  # touching / overlapping
+            adjacent = cur["start_time"] <= last["end_time"] + gap_tolerance
+            fused_len = max(last["end_time"], cur["end_time"]) - last["start_time"]
+            if adjacent and fused_len <= max_clip_seconds:
                 stronger = cur if cur["viral_score"] > last["viral_score"] else last
                 last["end_time"] = max(last["end_time"], cur["end_time"])
                 last["duration"] = last["end_time"] - last["start_time"]
@@ -1832,3 +1896,376 @@ if __name__ == "__main__":
     print(f"   Generated {len(suggestions)} suggestions")
 
     print("\n✅ All tests passed!")
+
+def build_fingerprint(suggestion: dict) -> dict:
+    """
+    Consolidate ALL of a clip's signals into one uniform record — the canonical
+    representation used for (a) ML input once the net widens at Phase 4, (b) DB
+    storage, (c) audiovisual similarity / cross-reference.
+
+    Numeric features are prefixed 'f_' (the learnable vector). Missing signals
+    (e.g. visual runs only on the top-K, so lower clips lack it) default to
+    neutral 0.0 so EVERY clip has the same schema. Raw text is kept separately for
+    keyword/similarity use. The existing cheap aggregate vectors (the 22 OpenCV+
+    librosa features) ride along under cheap_*_features.
+    """
+    s = suggestion
+    tr = s.get("transcript") or {}
+    vis = s.get("visual") or {}
+    face = vis.get("face") or {}
+    pose = vis.get("pose") or {}
+    text = vis.get("text") or {}
+    expr = face.get("expression") or {}
+
+    fp = {
+        # --- identity / context ---
+        "start_time": s.get("start_time"),
+        "end_time": s.get("end_time"),
+        "duration": s.get("duration"),
+        "content_type": s.get("content_type"),
+        "content_score": s.get("content_score", s.get("viral_score")),
+        "viral_score": s.get("viral_score"),
+
+        # --- learnable numeric vector (f_*) ---
+        # speech (Whisper)
+        "f_has_speech": float(bool(tr.get("has_speech"))),
+        "f_word_count": float(tr.get("word_count", 0)),
+        "f_words_per_sec": float(tr.get("words_per_second", 0.0)),
+        "f_questions": float(tr.get("question_count", 0)),
+        "f_exclamations": float(tr.get("exclamation_count", 0)),
+        "f_unique_word_ratio": float(tr.get("unique_word_ratio", 0.0)),
+        # face / expression
+        "f_face_present": float(bool(face.get("has_faces"))),
+        "f_face_count": float(face.get("max_faces", 0)),
+        "f_reaction_intensity": float(face.get("reaction_intensity", 0.0)),
+        "f_smile": float(expr.get("smile", 0.0)),
+        "f_mouth_open": float(expr.get("mouth_open", 0.0)),
+        "f_eye_wide": float(expr.get("eye_wide", 0.0)),
+        "f_brow_down": float(expr.get("brow_down", 0.0)),
+        "f_brow_up": float(expr.get("brow_up", 0.0)),
+        # pose / body
+        "f_person_present": float(bool(pose.get("has_person"))),
+        "f_person_count": float(pose.get("max_persons", 0)),
+        "f_body_activity": float(pose.get("body_activity", 0.0)),
+        "f_upper_body": float(pose.get("upper_body_activity", 0.0)),
+        "f_lower_body": float(pose.get("lower_body_activity", 0.0)),
+        "f_vertical_motion": float(pose.get("vertical_motion", 0.0)),
+        "f_burstiness": float(pose.get("burstiness", 0.0)),
+        # on-screen text (OCR)
+        "f_has_text": float(bool(text.get("has_text"))),
+        "f_text_boxes": float(text.get("avg_text_boxes", 0.0)),
+        "f_text_area": float(text.get("text_area_frac", 0.0)),
+        # Twitch chat (real chat data) — velocity is a top viral signal
+        "f_chat_present": float(bool((s.get("chat") or {}).get("chat_present"))),
+        "f_chat_msg_rate": float((s.get("chat") or {}).get("chat_msg_rate", 0.0)),
+        "f_chat_hype_ratio": float((s.get("chat") or {}).get("chat_hype_ratio", 0.0)),
+        "f_chat_chatters": float((s.get("chat") or {}).get("chat_unique_chatters", 0)),
+
+        # --- location (where it happens, normalized 0..1) ---
+        "f_face_x": face.get("face_x"), "f_face_y": face.get("face_y"),
+        "f_person_x": pose.get("person_x"), "f_person_y": pose.get("person_y"),
+
+        # --- raw text (keywords + audiovisual similarity, not a net input) ---
+        "transcript_text": tr.get("transcript", ""),
+        "ocr_text": text.get("text", ""),
+    }
+    # The existing cheap aggregate vectors (22 OpenCV+librosa features), if present.
+    if s.get("visual_features"):
+        fp["cheap_visual_features"] = s["visual_features"]
+    if s.get("audio_features"):
+        fp["cheap_audio_features"] = s["audio_features"]
+    return fp
+
+
+# Fixed feature order = the 32-dim similarity vector (Clip.fingerprint_vector).
+# Order is STABLE so vectors are comparable across all clips; if you change it,
+# you must re-embed existing clips.
+FINGERPRINT_FEATURE_KEYS = [
+    "f_has_speech", "f_word_count", "f_words_per_sec", "f_questions",
+    "f_exclamations", "f_unique_word_ratio",
+    "f_face_present", "f_face_count", "f_reaction_intensity", "f_smile",
+    "f_mouth_open", "f_eye_wide", "f_brow_down", "f_brow_up",
+    "f_person_present", "f_person_count", "f_body_activity", "f_upper_body",
+    "f_lower_body", "f_vertical_motion", "f_burstiness",
+    "f_has_text", "f_text_boxes", "f_text_area",
+    "f_face_x", "f_face_y", "f_person_x", "f_person_y",
+    "f_chat_present", "f_chat_msg_rate", "f_chat_hype_ratio", "f_chat_chatters",
+]
+
+
+def fingerprint_to_vector(fp: dict) -> list:
+    """Flatten a fingerprint into the fixed-order numeric vector for pgvector.
+    None (e.g. absent face location) -> 0.0, so every clip yields a uniform
+    32-float vector usable for nearest-neighbor similarity."""
+    return [float(fp.get(k) or 0.0) for k in FINGERPRINT_FEATURE_KEYS]
+
+
+# ============================================================================
+# M1: MODEL INPUT/LABEL CONTRACT + ClipRanker
+# Connects the net to the REAL 32-dim fingerprint (+ source/baseline context),
+# normalized. Order is FIXED (the net learns positions); changing it = a new
+# model version. Untrained here — trained in M2/M4. Does NOT touch the working
+# heuristic ranking; it only activates for ordering once a trained model loads.
+# ============================================================================
+import math as _math
+
+MODEL_CONTEXT_KEYS = [
+    "ctx_source_log_views",      # log10(1+source video views at clip time) — popularity prior
+    "ctx_source_log_followers",  # log10(1+creator follower_count)
+    "ctx_duration_norm",         # clip length (minutes), capped
+    "ctx_baseline_log_median",   # log10(1+creator/niche median clip views) — RELATIVE baseline as a feature
+]
+MODEL_INPUT_KEYS = FINGERPRINT_FEATURE_KEYS + MODEL_CONTEXT_KEYS   # 32 + 4
+MODEL_INPUT_DIM = len(MODEL_INPUT_KEYS)                            # 36
+
+# Label contract (stored in ModelVersion.label_definition): relative outperformance
+# vs the creator/niche baseline. ~0 at baseline, >0 above, <0 below.
+LABEL_DEFINITION = "log10((1+clip_views)/(1+baseline_median_views))"
+
+
+def _log10p(x) -> float:
+    return _math.log10(1.0 + max(0.0, float(x or 0)))
+
+
+def build_model_input(suggestion: dict, context: dict = None) -> list:
+    """The model's input vector: 32-dim content fingerprint + 4 source/baseline
+    context features. context keys: source_views, source_followers,
+    baseline_median_views. Missing -> 0 (cold-start neutral)."""
+    fp = suggestion.get("fingerprint") or build_fingerprint(suggestion)
+    vec = fingerprint_to_vector(fp)            # 32
+    ctx = context or {}
+    dur = float(suggestion.get("end_time", 0)) - float(suggestion.get("start_time", 0))
+    vec += [
+        _log10p(ctx.get("source_views", 0)),
+        _log10p(ctx.get("source_followers", 0)),
+        min(max(dur, 0.0), 600.0) / 60.0,
+        _log10p(ctx.get("baseline_median_views", 0)),
+    ]
+    return vec
+
+
+def compute_relative_label(clip_views, baseline_median_views) -> float:
+    """Label contract: a clip's OUTPERFORMANCE vs its creator/niche baseline.
+    log-ratio -> 0 at baseline, >0 above, <0 below. This is what teaches the model
+    RELATIVE (not absolute) performance, comparable across creator sizes."""
+    return _math.log10((1.0 + max(0.0, float(clip_views or 0))) /
+                       (1.0 + max(1.0, float(baseline_median_views or 0))))
+
+
+class FeatureNormalizer:
+    """Z-score scaler for the 36-dim model input. The dims have wildly different
+    ranges (word_count vs face_x in [0,1]); without scaling the net can't learn.
+    Fit on TRAIN only, reused at inference. Identity until fitted."""
+
+    def __init__(self):
+        self.mean = None
+        self.std = None
+        self.fitted = False
+
+    def fit(self, X: np.ndarray):
+        X = np.asarray(X, dtype=np.float32)
+        self.mean = X.mean(axis=0)
+        self.std = X.std(axis=0) + 1e-6
+        self.fitted = True
+        return self
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        X = np.asarray(X, dtype=np.float32)
+        return (X - self.mean) / self.std if self.fitted else X
+
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        return self.fit(X).transform(X)
+
+    def save(self, path: str):
+        np.savez(path, mean=self.mean, std=self.std, fitted=self.fitted)
+
+    def load(self, path: str):
+        d = np.load(path, allow_pickle=True)
+        self.mean, self.std, self.fitted = d["mean"], d["std"], bool(d["fitted"])
+        return self
+
+
+class ClipRanker:
+    """The trained ranker (M1 = wiring; M2/M4 = training). Consumes the REAL 32-dim
+    fingerprint + source/baseline context, normalized, and outputs a
+    clip-worthiness score. Untrained = random weights (plumbing only)."""
+
+    INPUT_DIM = MODEL_INPUT_DIM
+
+    def __init__(self, device: Optional[str] = None):
+        if device is None:
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
+        self.device = device
+        self.net = ViralPredictorNet(input_size=MODEL_INPUT_DIM).to(device)
+        self.normalizer = FeatureNormalizer()
+        self.is_trained = False
+
+    def _matrix(self, suggestions: List[dict], context: dict = None) -> np.ndarray:
+        return np.array([build_model_input(s, context) for s in suggestions], dtype=np.float32)
+
+    def score_batch(self, suggestions: List[dict], context: dict = None) -> List[float]:
+        if not suggestions:
+            return []
+        X = self.normalizer.transform(self._matrix(suggestions, context))
+        self.net.eval()
+        with torch.no_grad():
+            t = torch.tensor(X, dtype=torch.float32, device=self.device)
+            out = self.net(t).cpu().numpy().ravel()
+        return [float(v) for v in out]
+
+    def score(self, suggestion: dict, context: dict = None) -> float:
+        return self.score_batch([suggestion], context)[0]
+
+    def save(self, path: str):
+        torch.save(self.net.state_dict(), path + ".pth")
+        self.normalizer.save(path + ".norm.npz")
+
+    def load(self, path: str):
+        self.net.load_state_dict(torch.load(path + ".pth", map_location=self.device))
+        self.normalizer.load(path + ".norm.npz")
+        self.is_trained = True
+        return self
+
+
+# ============================================================================
+# M2: SYNTHETIC RANKING SET + RANKER TRAINER (the learner's "2+2=4" test)
+# Generates fingerprint-shaped data with a DECLARED, non-leaky rule, then trains
+# the ClipRanker to rediscover that rule's ORDER. The trainer is REUSED in M4 on
+# real (X, y) — only the data source changes.
+# ============================================================================
+
+def _rand_fingerprint(rng) -> dict:
+    """One realistically-shaped fake fingerprint (each f_* key in its real range)."""
+    has_speech = rng.random() < 0.7
+    return {
+        "f_has_speech": float(has_speech),
+        "f_word_count": float(rng.uniform(0, 150)) if has_speech else 0.0,
+        "f_words_per_sec": float(rng.uniform(0, 4)) if has_speech else 0.0,
+        "f_questions": float(rng.integers(0, 3)),
+        "f_exclamations": float(rng.integers(0, 5)),
+        "f_unique_word_ratio": float(rng.uniform(0.3, 1.0)),
+        "f_face_present": float(rng.random() < 0.6),
+        "f_face_count": float(rng.integers(0, 3)),
+        "f_reaction_intensity": float(rng.uniform(0, 1)),
+        "f_smile": float(rng.uniform(0, 1)),
+        "f_mouth_open": float(rng.uniform(0, 1)),
+        "f_eye_wide": float(rng.uniform(0, 1)),
+        "f_brow_down": float(rng.uniform(0, 1)),
+        "f_brow_up": float(rng.uniform(0, 1)),
+        "f_person_present": float(rng.random() < 0.7),
+        "f_person_count": float(rng.integers(0, 3)),
+        "f_body_activity": float(rng.uniform(0, 1)),
+        "f_upper_body": float(rng.uniform(0, 1)),
+        "f_lower_body": float(rng.uniform(0, 1)),
+        "f_vertical_motion": float(rng.uniform(0, 1)),
+        "f_burstiness": float(rng.uniform(0, 3)),
+        "f_has_text": float(rng.random() < 0.3),
+        "f_text_boxes": float(rng.integers(0, 5)),
+        "f_text_area": float(rng.uniform(0, 0.5)),
+        "f_face_x": float(rng.uniform(0, 1)), "f_face_y": float(rng.uniform(0, 1)),
+        "f_person_x": float(rng.uniform(0, 1)), "f_person_y": float(rng.uniform(0, 1)),
+        "f_chat_present": float(rng.random() < 0.5),
+        "f_chat_msg_rate": float(rng.uniform(0, 10)),
+        "f_chat_hype_ratio": float(rng.uniform(0, 1)),
+        "f_chat_chatters": float(rng.uniform(0, 50)),
+    }
+
+
+def _synthetic_rule_label(fp: dict, rng) -> float:
+    """DECLARED ground-truth rule (content-only, NON-LEAKY — no views as input).
+    The 'right answer' the model must rediscover. A GUESS for the test harness,
+    NOT a claim about real virality."""
+    dead_air = 1.0 if (fp["f_has_speech"] < 0.5 and fp["f_body_activity"] < 0.1
+                       and fp["f_chat_present"] < 0.5) else 0.0
+    return (2.0 * fp["f_reaction_intensity"]
+            + 1.5 * fp["f_chat_hype_ratio"]
+            + 1.0 * min(fp["f_words_per_sec"] / 3.0, 1.0)
+            + 0.8 * min(fp["f_exclamations"] / 3.0, 1.0)
+            + 0.6 * fp["f_body_activity"]
+            - 1.5 * dead_air
+            + float(rng.normal(0, 0.3)))                  # noise: nothing is perfectly predictable
+
+
+def make_synthetic_ranking_set(n: int = 2000, seed: int = 0):
+    """Returns (X[n,36], y[n]) built through the REAL input contract
+    (build_model_input), so M2 exercises the exact path real data will use.
+    Context dims are randomized but irrelevant to the rule — the model must learn
+    to IGNORE them."""
+    rng = np.random.default_rng(seed)
+    X, y = [], []
+    for _ in range(n):
+        fp = _rand_fingerprint(rng)
+        sug = {"fingerprint": fp, "start_time": 0.0, "end_time": float(rng.uniform(8, 90))}
+        ctx = {"source_views": rng.uniform(0, 5e6),
+               "source_followers": rng.uniform(0, 2e6),
+               "baseline_median_views": rng.uniform(0, 2e5)}
+        X.append(build_model_input(sug, ctx))
+        y.append(_synthetic_rule_label(fp, rng))
+    return np.array(X, dtype=np.float32), np.array(y, dtype=np.float32)
+
+
+def _spearman(a, b) -> float:
+    """Rank correlation: did predicted ORDER match true ORDER? (1.0 = perfect)."""
+    a, b = np.asarray(a), np.asarray(b)
+    if len(a) < 2:
+        return 0.0
+    ra, rb = a.argsort().argsort(), b.argsort().argsort()
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def precision_at_k(pred, true, k: int = 10) -> float:
+    """Of the model's top-k picks, what fraction are in the TRUE top-k?"""
+    pred, true = np.asarray(pred), np.asarray(true)
+    k = min(k, len(pred))
+    top_pred = set(pred.argsort()[::-1][:k])
+    top_true = set(true.argsort()[::-1][:k])
+    return len(top_pred & top_true) / k
+
+
+def train_ranker(ranker: "ClipRanker", X, y, steps: int = 1500, pairs_per_step: int = 512,
+                 lr: float = 2e-3, val_frac: float = 0.2, seed: int = 0, verbose: bool = True):
+    """Train the ClipRanker with PAIRWISE ranking loss: each STEP samples random
+    pairs (i,j) and pushes score(i) > score(j) when y_i > y_j. Learns ORDER, not
+    absolute scores. One step = one gradient update (M2 showed ~80 was far too few;
+    ~1500 converges on the synthetic rule). Normalizer fit on TRAIN only.
+    Returns (history, val_rankcorr, val_p@k, val_preds, val_true)."""
+    rng = np.random.default_rng(seed)
+    n = len(X); idx = rng.permutation(n); cut = int(n * (1 - val_frac)) if val_frac > 0 else n
+    tr, va = idx[:cut], (idx[cut:] if val_frac > 0 else idx[:cut])
+    Xtr = ranker.normalizer.fit_transform(X[tr]); ytr = y[tr]
+    Xva = ranker.normalizer.transform(X[va]);     yva = y[va]
+    dev = ranker.device
+    Xtr_t = torch.tensor(Xtr, dtype=torch.float32, device=dev)
+    ytr_t = torch.tensor(ytr, dtype=torch.float32, device=dev)
+    Xva_t = torch.tensor(Xva, dtype=torch.float32, device=dev)
+    opt = torch.optim.Adam(ranker.net.parameters(), lr=lr)
+    loss_fn = nn.MarginRankingLoss(margin=0.1)
+    history = []
+    log_every = max(1, steps // 60)
+    for ep in range(steps):
+        ranker.net.train()
+        i = rng.integers(0, len(tr), size=pairs_per_step)
+        j = rng.integers(0, len(tr), size=pairs_per_step)
+        si = ranker.net(Xtr_t[i]).squeeze(1)
+        sj = ranker.net(Xtr_t[j]).squeeze(1)
+        target = torch.where(ytr_t[i] >= ytr_t[j], 1.0, -1.0)
+        loss = loss_fn(si, sj, target)
+        opt.zero_grad(); loss.backward(); opt.step()
+        if ep % log_every == 0 or ep == steps - 1:
+            ranker.net.eval()
+            with torch.no_grad():
+                pv = ranker.net(Xva_t).squeeze(1).cpu().numpy()
+            rc, pk = _spearman(pv, yva), precision_at_k(pv, yva, 10)
+            history.append((ep, float(loss.item()), rc, pk))
+            if verbose:
+                print(f"  step {ep:4d}  pair_loss={loss.item():.4f}  val_rankcorr={rc:.3f}  val_p@10={pk:.2f}")
+    ranker.is_trained = True
+    ranker.net.eval()
+    with torch.no_grad():
+        pv = ranker.net(Xva_t).squeeze(1).cpu().numpy()
+    return history, _spearman(pv, yva), precision_at_k(pv, yva, 10), pv, yva

@@ -124,6 +124,7 @@ class BaseAnalyzer:
 
     def extract_audio_to_bytesio(self, video_path: Path, audio_format: str = "wav") -> io.BytesIO:
         try:
+            video_path = Path(video_path)  # accept str paths too
             # Creates a temp file for audio
             temp_audio = self.temp_dir / f"audio_{video_path.stem}.{audio_format}"
 

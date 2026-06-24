@@ -519,11 +519,21 @@ class TwitchAnalyzer(BaseAnalyzer):
 
             print(f"⬇️  Downloading {content_type} segment {segment_index}...")
 
+            # Format selection. VOD segments are for ANALYSIS only -- we downscale
+            # to ~320px and sample ~2fps anyway, so pulling 1080p60 is pure waste
+            # (~6-8x the bytes). Use <=480p for VOD analysis; keep full quality for
+            # actual clip downloads (those are final content, not analysis input).
+            # High-res for a chosen clip span is the clipper's job, fetched later.
+            if content_type == 'vod':
+                fmt = 'best[height<=480][ext=mp4]/best[height<=480]/best[ext=mp4]/best'
+            else:
+                fmt = 'best[ext=mp4]/best'
+
             # Build yt-dlp command
             cmd = [
                 'yt-dlp',
                 '--no-warnings',
-                '-f', 'best[ext=mp4]/best',  # Best MP4 quality
+                '-f', fmt,
                 '-o', str(output_path),
                 '--no-playlist',
                 '--retries', '10',
@@ -936,24 +946,28 @@ class TwitchAnalyzer(BaseAnalyzer):
             # Build streamlink command
             channel_url = f"https://www.twitch.tv/{channel_name}"
 
+            # NOTE: '--twitch-disable-ads' was REMOVED in streamlink 6+ (we're on
+            # 8.x); passing it makes streamlink exit instantly with "unrecognized
+            # argument" (looks like a 1s "stream ended"). The OAuth header passed
+            # an APP token as a USER OAuth header, which is dubious and
+            # unnecessary for public streams (verified: plain streamlink resolves
+            # the playlist with no auth). Both removed.
             cmd = [
                 'streamlink',
-                '--twitch-disable-ads',
                 '--hls-live-edge', '3',  # Stay close to live
-                '--hls-segment-attempts', '3',
-                '--hls-segment-timeout', '60',
+                '--stream-segment-attempts', '3',   # renamed from --hls-* in streamlink 6+
+                '--stream-segment-timeout', '60',   # renamed from --hls-* in streamlink 6+
                 '--retry-open', '5',
                 '--output', str(output_path),
                 channel_url,
-                'best',  # Best quality
+                # Low-res for ANALYSIS (same reason as VOD: we downscale + sample).
+                # Comma list = streamlink tries each in order, so it works even if
+                # a given stream doesn't offer 480p. A chosen live clip can be
+                # re-cut at full quality from the auto-saved VOD after the stream
+                # ends (an ended live stream becomes a VOD).
+                '480p,360p,worst',
                 '--force'
             ]
-
-            # Add OAuth if available (optional, works without it)
-            if self.access_token:
-                cmd.extend([
-                    '--twitch-api-header', f'Authorization=OAuth {self.access_token}'
-                ])
 
             # Start recording process
             process = subprocess.Popen(

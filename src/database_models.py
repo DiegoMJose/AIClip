@@ -3,6 +3,21 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker, joinedl
 from datetime import datetime, timezone
 import uuid
 
+# pgvector gives fast nearest-neighbor similarity over the clip fingerprint.
+# Guarded so this module still imports before the extension is installed; when
+# pgvector isn't available the vector falls back to JSON (similarity disabled
+# until you `pip install pgvector` + `CREATE EXTENSION vector`).
+try:
+    from pgvector.sqlalchemy import Vector
+    _HAS_PGVECTOR = True
+except ImportError:
+    Vector = None
+    _HAS_PGVECTOR = False
+
+# Number of numeric f_* features in deeplearning.build_fingerprint (the vector dim).
+FINGERPRINT_DIM = 32
+_VEC = Vector(FINGERPRINT_DIM) if _HAS_PGVECTOR else JSON  # similarity vector type
+
 # First line of code determining this database
 Base = declarative_base()
 
@@ -67,6 +82,12 @@ class Streamer(Base):
     average_viewers = Column(Integer, default=0)
     subscriber_count = Column(Integer, default=0)
     verification_status = Column(String(50))
+    # How this account was linked to its Creator (Auto -> OAuth -> Manual) and
+    # whether the cross-platform link may be shown PUBLICLY (creator-vs-clipper
+    # privacy — e.g. Quad keeps an alt's link private).
+    match_method = Column(String(20), default='auto')   # auto | oauth | manual
+    match_confidence = Column(Float, default=0.0)        # 0-1; 1.0 = OAuth-verified
+    is_public = Column(Boolean, default=False)           # expose the link publicly?
     # Account information
     name = Column(String(200))
     display_name = Column(String(200))
@@ -112,6 +133,11 @@ class VideoQueue(Base):
     content_type = Column(String(20), default='video')
     parent_stream_id = Column(String, ForeignKey('streams.id'))
     sequence_number = Column(Integer, nullable=True)
+    # Lifecycle for live->VOD: capturing (live in progress) -> partial (ended
+    # early) -> completed (full VOD). Re-analysis UPSERTS by platform_video_id, so
+    # a completed VOD replaces an earlier partial one (relations preserved).
+    status = Column(String(20), default='completed')   # capturing | partial | completed
+    niche_id = Column(String, ForeignKey('niches.id'), nullable=True)
     # Simple Process to determine if the video was processed, and how many clips were made
     is_processed = Column(Boolean, default=False)  # False = unwatched, True = watched
     clips_generated = Column(Integer, default=0)  # How many clips AI created from this video
@@ -133,7 +159,9 @@ class VideoQueue(Base):
         Index('idx_queue_processed', 'is_processed'),
         Index('idx_queue_streamer_processed', 'streamer_id', 'is_processed'),
         Index('idx_queue_discovered', 'discovered_at'),
-        Index('idx_queue_stream_sequence', 'parent_stream_id', "sequence_number")
+        Index('idx_queue_stream_sequence', 'parent_stream_id', "sequence_number"),
+        Index('idx_queue_status', 'status'),
+        Index('idx_queue_platform_video', 'platform_video_id', unique=True),  # upsert key
     )
 
 
@@ -147,6 +175,16 @@ class Stream(Base):
     title = Column(String(500))
     category = Column(String(100))
     is_live = Column(Boolean, default=False)
+    # Lifecycle: a live stream ends -> becomes a VOD. status tracks that, and
+    # resulting_vod_id points at the VideoQueue row the finished stream became.
+    status = Column(String(20), default='live')   # live | partial | completed
+    # use_alter + named: breaks the streams<->video_queue circular FK so SQLAlchemy
+    # can order CREATE/DROP (this link is set after the fact, post-stream).
+    resulting_vod_id = Column(
+        String,
+        ForeignKey('video_queue.id', use_alter=True, name='fk_stream_resulting_vod'),
+        nullable=True,
+    )
     # Real-time metrics
     current_viewers = Column(Integer, default=0)
     peak_viewers = Column(Integer, default=0)
@@ -197,6 +235,17 @@ class Clip(Base):
     visual_features = Column(JSON)
     audio_features = Column(JSON)
     text_analysis = Column(JSON)
+    # Consolidated multi-modal fingerprint (deeplearning.build_fingerprint): the
+    # 32 numeric f_* features + transcript/OCR text + chat. The canonical ML input,
+    # DB record, and similarity source.
+    fingerprint = Column(JSON)
+    fingerprint_vector = Column(_VEC)          # pgvector similarity NN (JSON fallback)
+    chat_features = Column(JSON)               # Twitch chat velocity/hype/chatters
+    # Where it was posted (for performance tracking) + which model scored it.
+    posted_platform_id = Column(String, ForeignKey('platforms.id'), nullable=True)
+    posted_url = Column(String(1000))
+    posted_at = Column(DateTime)
+    model_version = Column(String(50))         # model that scored it (versioning/drift)
     # Status of the clip
     status = Column(String(50), default='pending')
     reviewed_by = Column(DateTime)
@@ -249,6 +298,11 @@ class ClipPerformance(Base):
     clip_id = Column(String, ForeignKey('clips.id'), nullable=False)
     platform_id = Column(String, ForeignKey('platforms.id'), nullable=False)
     platform_post_id = Column(String(200))  # Platform's post ID
+    # TIME-SERIES: this table is APPEND-ONLY — one snapshot row per poll, so we can
+    # compute engagement velocity (Δ between snapshots) and recency-weight training.
+    # `source` marks shallow PUBLIC metrics vs deep CREATOR (OAuth) analytics.
+    recorded_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    source = Column(String(20), default='public')   # public | creator
     # Clip Metrics
     views = Column(Integer, default=0)
     likes = Column(Integer, default=0)
@@ -281,8 +335,159 @@ class ClipPerformance(Base):
     __table_args__ = (
         Index('idx_performance_platform_views', 'platform_id', 'views'),
         Index('idx_performance_clip', 'clip_id'),
+        Index('idx_performance_clip_recorded', 'clip_id', 'recorded_at'),  # time-series scans
         Index('idx_performance_posted', 'posted_at'),
         Index('idx_performance_engagement', 'engagement_rate'),
+    )
+
+
+# ===========================================================================
+# CONTENT DOMAIN — niche taxonomy
+# ===========================================================================
+class Niche(Base):
+    """Platform-agnostic niche/genre. 'gaming/Marvel Rivals' is ONE niche whether
+    on Twitch, YouTube or TikTok — so cross-platform grouping is 1:1 ('no lag')."""
+    __tablename__ = 'niches'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(100), unique=True, nullable=False)   # canonical name
+    parent_id = Column(String, ForeignKey('niches.id'), nullable=True)  # sub-genres
+    platform_aliases = Column(JSON)   # {"twitch": [...], "youtube": [...], "tiktok": [...]}
+    description = Column(Text)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (Index('idx_niche_name', 'name'), Index('idx_niche_parent', 'parent_id'))
+
+
+# ===========================================================================
+# ACCOUNT DOMAIN — tool users + OAuth-connected accounts (PRIVATE / encrypted)
+# Kept separate from the content domain so a leak here never exposes content data.
+# ===========================================================================
+class User(Base):
+    """A user of the tool (login). May also BE an analyzed Creator (subject) —
+    linked via creator_id when it's the same person."""
+    __tablename__ = 'users'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    email = Column(String(320), unique=True, nullable=False)
+    display_name = Column(String(200))
+    creator_id = Column(String, ForeignKey('creators.id'), nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    connected_accounts = relationship("ConnectedAccount", back_populates="user")
+    __table_args__ = (Index('idx_user_email', 'email'), Index('idx_user_creator', 'creator_id'))
+
+
+class ConnectedAccount(Base):
+    """An OAuth-connected platform account. Multiple per platform allowed (several
+    YT/TikTok/Twitch channels). Tokens are ENCRYPTED at rest — never plaintext or
+    logged. `is_public` controls whether the cross-platform link may be shown."""
+    __tablename__ = 'connected_accounts'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey('users.id'), nullable=False)
+    platform_id = Column(String, ForeignKey('platforms.id'), nullable=False)
+    streamer_id = Column(String, ForeignKey('streamers.id'), nullable=True)  # content-side link
+    platform_account_id = Column(String(200))
+    handle = Column(String(200))
+    # ENCRYPTED OAuth credentials (store ciphertext only).
+    access_token_enc = Column(Text)
+    refresh_token_enc = Column(Text)
+    token_expires_at = Column(DateTime)
+    scopes = Column(JSON)
+    can_post = Column(Boolean, default=False)            # OAuth granted posting
+    can_read_analytics = Column(Boolean, default=False)  # deep creator analytics
+    is_public = Column(Boolean, default=False)           # expose link publicly?
+    connected_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    user = relationship("User", back_populates="connected_accounts")
+    __table_args__ = (
+        Index('idx_connacct_user', 'user_id'),
+        Index('idx_connacct_platform', 'platform_id'),
+        Index('idx_connacct_streamer', 'streamer_id'),
+    )
+
+
+# ===========================================================================
+# ML-OPS DOMAIN — model versioning, prediction log, concept-drift monitoring
+# ===========================================================================
+class ModelVersion(Base):
+    """A trained model snapshot. Stamped on every prediction so we know which
+    model made a call, can compare versions, and roll back on drift."""
+    __tablename__ = 'model_versions'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    version = Column(String(50), unique=True, nullable=False)
+    trained_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    label_definition = Column(String(100))   # which VERSIONED label it trained on
+    feature_schema = Column(JSON)            # the f_* feature list/order at train time
+    metrics = Column(JSON)                    # eval at train: NDCG@k, precision@k, lift
+    notes = Column(Text)
+    is_active = Column(Boolean, default=False)
+    __table_args__ = (Index('idx_modelver_version', 'version'),
+                      Index('idx_modelver_active', 'is_active'))
+
+
+class PredictionLog(Base):
+    """Every prediction + its eventual reality. The model is a RANKER, so we log
+    the predicted score/rank and later the ACTUAL relative-performance percentile.
+    This stream feeds NDCG / precision@k / DDM / EDDM."""
+    __tablename__ = 'prediction_log'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id = Column(String, ForeignKey('clips.id'), nullable=False)
+    model_version = Column(String(50))
+    predicted_score = Column(Float)
+    predicted_rank = Column(Integer, nullable=True)
+    predicted_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # Filled once real performance lands: relative-performance percentile (the
+    # non-rigid label) + the model's error against it.
+    actual_outcome = Column(Float, nullable=True)
+    error = Column(Float, nullable=True)
+    outcome_recorded_at = Column(DateTime, nullable=True)
+    clip = relationship("Clip")
+    __table_args__ = (
+        Index('idx_predlog_clip', 'clip_id'),
+        Index('idx_predlog_model', 'model_version'),
+        Index('idx_predlog_predicted', 'predicted_at'),
+    )
+
+
+class DriftMonitor(Base):
+    """The warning system. Periodic drift stats per model (optionally per niche):
+      - method='ks'     -> Kolmogorov-Smirnov on feature distributions (DATA drift,
+                           label-free -> earliest alarm)
+      - method='ddm'/'eddm' -> error-rate control limits (CONCEPT drift)
+      - method='ndcg'/'precision_at_k'/'lift' -> ranking-quality / business north-star
+    status flips ok -> warning -> drift to trigger recency-weighted retraining."""
+    __tablename__ = 'drift_monitor'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    model_version = Column(String(50))
+    niche_id = Column(String, ForeignKey('niches.id'), nullable=True)
+    method = Column(String(20))              # ks | ddm | eddm | ndcg | precision_at_k | lift
+    window_start = Column(DateTime)
+    window_end = Column(DateTime)
+    statistic = Column(Float)                # KS stat / error rate / NDCG / lift
+    warning_threshold = Column(Float)
+    drift_threshold = Column(Float)
+    status = Column(String(20), default='ok')   # ok | warning | drift
+    detail = Column(JSON)
+    computed_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        Index('idx_drift_model', 'model_version'),
+        Index('idx_drift_status', 'status'),
+        Index('idx_drift_computed', 'computed_at'),
+    )
+
+
+class FeatureSnapshot(Base):
+    """Reference distribution of the fingerprint features over a time window (per
+    niche). KS compares a recent window against a reference snapshot to catch DATA
+    drift (the content world shifting) BEFORE any outcomes arrive."""
+    __tablename__ = 'feature_snapshots'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    niche_id = Column(String, ForeignKey('niches.id'), nullable=True)
+    window_start = Column(DateTime)
+    window_end = Column(DateTime)
+    feature_stats = Column(JSON)   # per-feature mean/std/percentiles (or histogram)
+    sample_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        Index('idx_featsnap_niche', 'niche_id'),
+        Index('idx_featsnap_window', 'window_start', 'window_end'),
     )
 
 
@@ -290,8 +495,9 @@ class ClipPerformance(Base):
 
 
 # Method to create the database engine. Defaults connection to database
-def create_database_engine(db_url: str = "postgresql+psycopg://localhost/viral_clipper_dev"):
-    engine = create_engine(db_url, echo=True)
+def create_database_engine(db_url: str = "postgresql+psycopg://localhost/viral_clipper_dev",
+                           echo: bool = False):
+    engine = create_engine(db_url, echo=echo)
     return engine
 
 
