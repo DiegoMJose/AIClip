@@ -491,6 +491,93 @@ class FeatureSnapshot(Base):
     )
 
 
+# ===========================================================================
+# MEDIA-GRAPH DOMAIN — the cross-platform training corpus (separate from the
+# product pipeline above). Nodes = ANY scraped media (Twitch VOD, YouTube video,
+# Short, TikTok); edges = "derived from" (a clip → the source window it came from).
+# This is where the aligner writes; M3 reads it to build (X, y).
+# ===========================================================================
+class MediaNode(Base):
+    """One scraped media item on any platform, with its fingerprints + a soft-metric
+    snapshot at scrape time. Video files are NOT stored — only the compact
+    fingerprints (alignment fp on disk via align_fp_path; content fp inline)."""
+    __tablename__ = 'media_nodes'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    platform = Column(String(20))            # twitch | youtube | tiktok
+    media_type = Column(String(20))          # vod | video | short | clip
+    external_id = Column(String(200))        # the platform's own id
+    url = Column(String(1000))
+    title = Column(String(500))
+    duration = Column(Integer)               # seconds
+    creator_handle = Column(String(200))     # for streamer-scoped candidate narrowing
+    niche_id = Column(String, ForeignKey('niches.id'), nullable=True)
+    # soft-metric snapshot (the label source; views/likes/comments/shares — NO retention)
+    views = Column(Integer)
+    likes = Column(Integer)
+    comments = Column(Integer)
+    shares = Column(Integer)
+    metrics_captured_at = Column(DateTime)
+    # fingerprints — content (32-dim, for similarity) inline; alignment fp on disk
+    content_fingerprint = Column(JSON)
+    content_vector = Column(_VEC)
+    align_fp_path = Column(String(1000))     # pointer to time-indexed alignment fp file
+    transcript_text = Column(Text)
+    scraped_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        Index('idx_medianode_platform_extid', 'platform', 'external_id', unique=True),
+        Index('idx_medianode_creator', 'creator_handle'),
+        Index('idx_medianode_type', 'media_type'),
+    )
+
+
+class MediaEdge(Base):
+    """A 'derived from' link: child (clip/short/video) came from parent (source) at
+    offset_seconds, with a confidence + which method found it. Twitch-native edges
+    are confidence 1.0; aligned ones carry per-signal detail and get human-verified
+    when uncertain. This graph is what turns scraped clips into labels on VODs."""
+    __tablename__ = 'media_edges'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    child_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
+    parent_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
+    offset_seconds = Column(Float)           # where in the parent the child starts
+    confidence = Column(Float, default=0.0)  # 0-1 (max-signal / fused)
+    method = Column(String(30))              # twitch_native | audio | visual | transcript | fused | manual
+    verified = Column(Boolean, default=False)  # human-confirmed
+    detail = Column(JSON)                     # per-signal {offset, score}
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        Index('idx_mediaedge_child_parent', 'child_id', 'parent_id', unique=True),
+        Index('idx_mediaedge_parent', 'parent_id'),
+        Index('idx_mediaedge_verified', 'verified'),
+    )
+
+
+class TrainingExample(Base):
+    """One mined (X, y) row: a fingerprinted SOURCE WINDOW + its label. Positives =
+    windows that became a clip (label from the clip's relative views); negatives =
+    sampled un-clipped windows. The M4 trainer READS these; the miner only WRITES
+    them — no training happens at mine time. Platform-agnostic (Twitch now,
+    YouTube/TikTok once their edges exist)."""
+    __tablename__ = 'training_examples'
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    source_node_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
+    platform = Column(String(20))
+    window_start = Column(Float)
+    window_end = Column(Float)
+    is_positive = Column(Boolean, default=False)
+    label = Column(Float)                 # y: relative-outperformance target
+    clip_views = Column(Integer)          # null for negatives
+    baseline_views = Column(Float)
+    fingerprint = Column(JSON)            # content fingerprint (what was sensed)
+    model_input = Column(JSON)            # X: the 36-dim input vector
+    model_input_dim = Column(Integer)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    __table_args__ = (
+        Index('idx_trainex_source', 'source_node_id'),
+        Index('idx_trainex_positive', 'is_positive'),
+    )
+
+
 ''' Database utility functions. Various methods to have the engine properly running '''
 
 
