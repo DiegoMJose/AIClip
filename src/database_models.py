@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, Boolean, Text, ForeignKey, JSON, Index
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, DateTime, Boolean, Text, ForeignKey, JSON, Index, LargeBinary
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker, joinedload
 from datetime import datetime, timezone
 import uuid
@@ -521,6 +521,10 @@ class MediaNode(Base):
     content_fingerprint = Column(JSON)
     content_vector = Column(_VEC)
     align_fp_path = Column(String(1000))     # pointer to time-indexed alignment fp file
+    stored_path = Column(String(1000))       # the kept LOW-RES source video (object-storage key/path) —
+                                             # the backbone: reused for index/confirm/mine/clip, deletion-proof
+    motion_curve = Column(LargeBinary)       # precomputed frame-diff motion curve (float32 bytes) — lets the
+    motion_dt = Column(Float)                # visual side NARROW (not just confirm) when audio fails (reactions)
     transcript_text = Column(Text)
     scraped_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     __table_args__ = (
@@ -575,6 +579,38 @@ class TrainingExample(Base):
     __table_args__ = (
         Index('idx_trainex_source', 'source_node_id'),
         Index('idx_trainex_positive', 'is_positive'),
+    )
+
+
+class LandmarkIndex(Base):
+    """The 'Shazam library' — an inverted audio-landmark index: hash → which source
+    + when. One row per landmark. The B-tree on `hash` lets a clip's thousands of
+    hashes be matched against the WHOLE corpus in one query, so any clip traces to
+    its source regardless of who posted it (the third-party-tracking core)."""
+    __tablename__ = 'landmark_index'
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    hash = Column(BigInteger, nullable=False)
+    source_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
+    t_seconds = Column(Float, nullable=False)
+    __table_args__ = (
+        Index('idx_landmark_hash', 'hash'),          # the lookup index (the magic)
+        Index('idx_landmark_source', 'source_id'),   # so we can tell if a source is indexed
+    )
+
+
+class TranscriptIndex(Base):
+    """N-gram inverted index — 'Shazam for words'. Rescues audio-swapped TikToks:
+    when the audio is a trending sound (so the landmark index fails), the spoken
+    WORDS still match the source. ngram = crc32 of an N-word phrase; the B-tree on
+    it gives the same fast corpus-wide lookup as the audio index."""
+    __tablename__ = 'transcript_index'
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ngram = Column(BigInteger, nullable=False)        # crc32 of the N-word phrase
+    source_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
+    t_seconds = Column(Float, nullable=False)
+    __table_args__ = (
+        Index('idx_transcript_ngram', 'ngram'),
+        Index('idx_transcript_source', 'source_id'),
     )
 
 

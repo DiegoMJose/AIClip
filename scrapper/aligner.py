@@ -10,8 +10,14 @@ multi-hour VOD without a brute-force slide.
 Confidence routes the edge: accept (auto), verify (human queue), reject. Writes
 nothing to train — this only builds the graph's edges.
 """
+# --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
+import os as _os, sys as _sys
+_HERE=_os.path.dirname(_os.path.abspath(__file__))
+for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
+    if _p not in _sys.path: _sys.path.insert(0, _p)
 import os
 import pickle
+import shutil
 import tempfile
 import subprocess
 import difflib
@@ -27,7 +33,10 @@ _INDEX_DIR = Path(__file__).parent / "storage" / "align_index"   # cached source
 
 # Per-signal reliability on REAL (re-encoded) clips: transcript + landmark-audio are
 # trustworthy; whole-frame visual pHash is noisy across encodings → corroboration only.
-RELIABILITY = {"transcript": 1.0, "audio": 1.0, "visual": 0.55}
+# motion = temporal frame-diff cross-correlation (validated 0.957 vs 0.122, reframe/
+# re-encode robust) → weighted above the crude whole-frame pHash "visual", below the
+# heavy lifters audio/transcript. pose/body-activity was dropped (failed: NEG>POS).
+RELIABILITY = {"transcript": 1.0, "audio": 1.0, "motion": 0.7, "visual": 0.55}
 
 
 def route(conf: float) -> str:
@@ -40,7 +49,7 @@ def fuse_signals(m: dict, agree_tol: float = 5.0) -> dict:
     probabilistic OR (1 - ∏(1-s)): multiple signals pointing to the same timestamp
     reinforce; a lone noisy signal (e.g. visual on a re-encode) stays weak."""
     sig = [(n, m.get(f"{n}_offset_s"), (m.get(f"{n}_score") or 0.0) * RELIABILITY[n])
-           for n in ("transcript", "audio", "visual")]
+           for n in ("transcript", "audio", "motion", "visual")]
     sig = [(n, o, s) for n, o, s in sig if o is not None and s > 0]
     if not sig:
         return {"offset": None, "confidence": 0.0, "method": None, "n_agree": 0, "detail": m}
@@ -76,23 +85,34 @@ def narrow_by_transcript(child_words, source_words, min_run: int = 4) -> list:
     return [st[b.a] - ct[b.b] for b in sm.get_matching_blocks() if b.size >= min_run]
 
 
-# --- download helpers (low-res; clips/regions only, never whole VODs) ----------
-def _ytdl(url, out, headers=None):
-    cmd = ["yt-dlp", "-q", "-f", "worst", "-o", out, url]
-    if headers:
-        for k, v in headers.items():
-            cmd[1:1] = ["--add-header", f"{k}:{v}"]
-    subprocess.run(cmd, check=True, timeout=180)
+# --- download helpers (low-res; clips/regions only, never whole VODs) -----------
+# Invoke yt-dlp via the venv's Python (PATH-independent) so it works even when the
+# venv isn't activated / yt-dlp isn't on PATH (the small-run bug).
+import sys
+YTDLP = [sys.executable, "-m", "yt_dlp"]
+
+
+def _hdr_args(headers):
+    out = []
+    for k, v in (headers or {}).items():
+        out += ["--add-header", f"{k}:{v}"]
+    return out
+
+
+def _ytdl(url, out, headers=None, audio_only=False, timeout=300):
+    # audio_only avoids YouTube's video n-challenge (HTTP 403) and is all tracing needs.
+    # timeout: 300s suits clips/shorts; full-source downloads (indexing) must pass more.
+    fmt = "worstaudio/worst" if audio_only else "worst"
+    args = _hdr_args(headers) + ["-q", "-f", fmt, "-o", out, url]
+    subprocess.run(YTDLP + args, check=True, timeout=timeout)
 
 
 def _ytdl_section(url, start, end, out, audio_only=False, headers=None):
     fmt = "worstaudio/worst" if audio_only else "worst"
-    cmd = ["yt-dlp", "-q", "-f", fmt, "--download-sections", f"*{start}-{end}",
-           "--force-keyframes-at-cuts", "-o", out, url]
-    if headers:
-        for k, v in headers.items():
-            cmd[1:1] = ["--add-header", f"{k}:{v}"]
-    subprocess.run(cmd, check=True, timeout=600)
+    # NOTE: no --force-keyframes-at-cuts — it throws ffmpeg code 8 on YouTube, and we
+    # don't need frame-accuracy here (buffers + audio-landmark give the precise offset).
+    args = _hdr_args(headers) + ["-q", "-f", fmt, "--download-sections", f"*{start}-{end}", "-o", out, url]
+    subprocess.run(YTDLP + args, check=True, timeout=600)
 
 
 def index_source_audio(node, db, span=None, chunk_s=600):
@@ -109,19 +129,19 @@ def index_source_audio(node, db, span=None, chunk_s=600):
             return pickle.load(f)
     tmp = tempfile.mkdtemp(prefix="idx_")
     af = os.path.join(tmp, "src_audio.m4a")
-    if span:
-        _ytdl_section(node.url, span[0], span[1], af, audio_only=True)
-    else:
-        _ytdl(node.url, af)        # full source audio (yt-dlp picks worst incl. audio)
-    lm = mf.audio_landmarks_chunked(af, chunk_s=chunk_s)
+    try:
+        if span:
+            _ytdl_section(node.url, span[0], span[1], af, audio_only=True)
+        else:
+            # full source audio (yt-dlp picks worst incl. audio) — multi-hour VODs
+            _ytdl(node.url, af, timeout=3600)
+        lm = mf.audio_landmarks_chunked(af, chunk_s=chunk_s)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     with open(cache, "wb") as f:
         pickle.dump(lm, f)
     node.align_fp_path = str(cache)
     db.commit()
-    try:
-        os.remove(af)
-    except OSError:
-        pass
     return lm
 
 
@@ -139,36 +159,39 @@ def align_child(child_node, db, buffer=90, child_dur=40, max_sources=15,
         return {"status": "no_sources"}
 
     tmp = tempfile.mkdtemp(prefix="align_")
-    child_f = os.path.join(tmp, "child.mp4")
-    _ytdl(child_node.url, child_f)
-    child_lm = mf.audio_landmarks(child_f)
+    try:
+        child_f = os.path.join(tmp, "child.mp4")
+        _ytdl(child_node.url, child_f)
+        child_lm = mf.audio_landmarks(child_f)
 
-    best = None
-    span0 = source_span[0] if source_span else 0
-    for src in sources:
-        try:
-            src_lm = index_source_audio(src, db, span=source_span)   # cheap, cached
-        except Exception:
-            continue
-        off, ascore = mf.match_audio_landmarks(child_lm, src_lm)      # instant narrowing
-        if off is None:
-            continue
-        abs_off = span0 + off
-        start = max(0, abs_off - buffer)
-        region = os.path.join(tmp, f"r_{src.id[:6]}_{int(abs_off)}.mp4")
-        try:
-            _ytdl_section(src.url, start, abs_off + child_dur + buffer, region)
-            res = align_clip_to_source(child_f, region)               # precise multi-signal on region
-        except Exception:
-            res = None
-        if res and res["offset"] is not None:
-            res["abs_offset"] = start + res["offset"]
-        else:                       # region match failed → fall back to the landmark hit
-            res = {"offset": off, "abs_offset": abs_off, "confidence": round(ascore, 3),
-                   "method": "audio", "n_agree": 1, "detail": {"audio_score": ascore}}
-        res["source_id"] = src.id
-        if best is None or res["confidence"] > best["confidence"]:
-            best = res
+        best = None
+        span0 = source_span[0] if source_span else 0
+        for src in sources:
+            try:
+                src_lm = index_source_audio(src, db, span=source_span)   # cheap, cached
+            except Exception:
+                continue
+            off, ascore = mf.match_audio_landmarks(child_lm, src_lm)      # instant narrowing
+            if off is None:
+                continue
+            abs_off = span0 + off
+            start = max(0, abs_off - buffer)
+            region = os.path.join(tmp, f"r_{src.id[:6]}_{int(abs_off)}.mp4")
+            try:
+                _ytdl_section(src.url, start, abs_off + child_dur + buffer, region)
+                res = align_clip_to_source(child_f, region)               # precise multi-signal on region
+            except Exception:
+                res = None
+            if res and res["offset"] is not None:
+                res["abs_offset"] = start + res["offset"]
+            else:                       # region match failed → fall back to the landmark hit
+                res = {"offset": off, "abs_offset": abs_off, "confidence": round(ascore, 3),
+                       "method": "audio", "n_agree": 1, "detail": {"audio_score": ascore}}
+            res["source_id"] = src.id
+            if best is None or res["confidence"] > best["confidence"]:
+                best = res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     if best is None:
         return {"status": "no_match"}

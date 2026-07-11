@@ -10,6 +10,11 @@ so it's the most operationally fragile of the three platforms, run sparingly.
 TikToks are children to be aligned back to a source (a Twitch VOD or YouTube
 video) by the aligner; the playCount here is the destination-platform label.
 """
+# --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
+import os as _os, sys as _sys
+_HERE=_os.path.dirname(_os.path.abspath(__file__))
+for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
+    if _p not in _sys.path: _sys.path.insert(0, _p)
 import datetime as dt
 
 from twitch_connector import _upsert_node   # shared get-or-create for MediaNode

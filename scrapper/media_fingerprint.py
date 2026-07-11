@@ -18,6 +18,11 @@ Brute-force sliding here is fine for validation on short media. For a full 7-hou
 VOD this gets narrowed first (pgvector candidates / FFT cross-correlation) — a
 later optimization, not needed to prove the fingerprint discriminates.
 """
+# --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
+import os as _os, sys as _sys
+_HERE=_os.path.dirname(_os.path.abspath(__file__))
+for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
+    if _p not in _sys.path: _sys.path.insert(0, _p)
 from pathlib import Path
 import numpy as np
 import cv2
@@ -102,9 +107,14 @@ def _landmarks_from_audio(y, sr, t_offset=0.0):
 
 
 def audio_landmarks(path, sr: int = 22050):
-    """Landmarks for a short file (clip) — loads it whole."""
+    """Landmarks for a short file (clip) — loads it whole. Returns [] if the file has
+    no decodable audio (silent TikTok/GIF, muted reupload) so the caller can fall back
+    to transcript/motion instead of crashing."""
     import librosa
-    y, _ = librosa.load(str(path), sr=sr, mono=True)
+    try:
+        y, _ = librosa.load(str(path), sr=sr, mono=True)
+    except Exception:
+        return []
     return _landmarks_from_audio(y, sr)
 
 
@@ -199,8 +209,11 @@ def _whisper():
 
 
 def transcript_signature(path):
-    """Time-stamped spoken words: list of (word_lower, start_seconds). Empty if silent."""
-    segments, _ = _whisper().transcribe(str(path), word_timestamps=True)
+    """Time-stamped spoken words: list of (word_lower, start_seconds). Empty if silent.
+    vad_filter=True runs Silero VAD first so Whisper only transcribes SPEECH windows
+    (skips silence/music/gaps) — the cheap-filter-first design; big speedup, timestamps
+    are still mapped back to absolute time by faster-whisper."""
+    segments, _ = _whisper().transcribe(str(path), word_timestamps=True, vad_filter=True)
     words = []
     for seg in segments:
         for w in (seg.words or []):
@@ -240,8 +253,57 @@ def match(clip_path, source_path, sample_fps: float = 1.0, use_transcript: bool 
         "visual_offset_s": v[0], "visual_score": round(v[1], 3),
         "audio_offset_s": a[0], "audio_score": round(a[1], 3),
     }
+    mc, dt = motion_curve(clip_path)
+    ms, _ = motion_curve(source_path)
+    mo = match_motion(mc, ms, dt)
+    out["motion_offset_s"], out["motion_score"] = mo[0], round(mo[1], 3)
     if use_transcript:
         t = _match_transcript(transcript_signature(clip_path),
                               transcript_signature(source_path))
         out["transcript_offset_s"], out["transcript_score"] = t[0], t[1]
     return out
+
+
+# ----------------------------------------------------------------------------
+# MOTION CURVE — the temporal visual signature that actually works. Frame-to-frame
+# change over time (magnitude only), cross-correlated against a candidate region.
+# Magnitude + fuzzy correlation (never a hash) → survives FPS/format re-encoding AND
+# reframe/crop. Validated: correct window corr 0.957 @offset vs wrong window 0.122.
+# (The combinatorial visual HASH failed — visual doesn't quantize into stable keys
+# like audio peaks; this is the fuzzy-temporal answer.)
+# ----------------------------------------------------------------------------
+def motion_curve(path, fps: float = 4.0):
+    """Returns (curve, dt): per-sample mean abs frame difference at `fps`."""
+    cap = cv2.VideoCapture(str(path))
+    vfps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    step = max(1, int(round(vfps / fps)))
+    idx, prev, vals = 0, None, []
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        if idx % step == 0:
+            g = cv2.cvtColor(cv2.resize(fr, (160, 90)), cv2.COLOR_BGR2GRAY).astype(np.float32)
+            if prev is not None:
+                vals.append(float(np.mean(np.abs(g - prev))))
+            prev = g
+        idx += 1
+    cap.release()
+    return np.asarray(vals, dtype=np.float32), 1.0 / fps
+
+
+def match_motion(clip_curve, src_curve, dt: float, min_len: int = 8):
+    """Slide the clip's motion curve across the source's (normalized cross-correlation).
+    Returns (offset_seconds, score) with score = peak correlation (0..1)."""
+    cc, cs = clip_curve, src_curve
+    if len(cc) < min_len or len(cs) < len(cc):
+        return (None, 0.0)
+    a = (cc - cc.mean()) / (cc.std() + 1e-9)
+    best_c, best_lag = -1e9, 0
+    for lag in range(0, len(cs) - len(cc) + 1):
+        b = cs[lag:lag + len(cc)]
+        b = (b - b.mean()) / (b.std() + 1e-9)
+        c = float(np.dot(a, b) / len(a))
+        if c > best_c:
+            best_c, best_lag = c, lag
+    return (max(0.0, best_lag * dt), max(0.0, best_c))

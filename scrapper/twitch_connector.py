@@ -11,6 +11,11 @@ Populates media_nodes (VOD + clip) and media_edges (offset, confidence=1.0,
 method='twitch_native'). No video download / fingerprinting here — the offset is
 native; fingerprinting of VOD windows happens in the M3 miner.
 """
+# --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
+import os as _os, sys as _sys
+_HERE=_os.path.dirname(_os.path.abspath(__file__))
+for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
+    if _p not in _sys.path: _sys.path.insert(0, _p)
 import re
 import datetime as dt
 import requests
@@ -65,7 +70,7 @@ def ingest_creator_vods(login, twitch, db, max_vods=100, video_type="archive"):
     keep archives for months/years, small channels expire in ~14-60d). General —
     `login` is any channel. Returns a summary dict."""
     H = {"Client-Id": twitch.twitch_id, "Authorization": f"Bearer {twitch.access_token}"}
-    u = requests.get(f"{API}/users", params={"login": login}, headers=H).json()
+    u = requests.get(f"{API}/users", params={"login": login}, headers=H, timeout=30).json()
     if not u.get("data"):
         return {"error": f"no such channel: {login}"}
     bid = u["data"][0]["id"]
@@ -74,7 +79,7 @@ def ingest_creator_vods(login, twitch, db, max_vods=100, video_type="archive"):
         p = {"user_id": bid, "type": video_type, "first": 100}
         if cursor:
             p["after"] = cursor
-        r = requests.get(f"{API}/videos", params=p, headers=H).json()
+        r = requests.get(f"{API}/videos", params=p, headers=H, timeout=30).json()
         batch = r.get("data", [])
         vods += batch
         cursor = r.get("pagination", {}).get("cursor")
@@ -97,7 +102,7 @@ def connect_recent_clips(login, twitch, db, days=14, max_clips=300):
     """Pull a broadcaster's recent clips, write VOD+clip nodes + native edges.
     `twitch` is a TwitchAnalyzer (for auth). Returns a summary dict."""
     H = {"Client-Id": twitch.twitch_id, "Authorization": f"Bearer {twitch.access_token}"}
-    u = requests.get(f"{API}/users", params={"login": login}, headers=H).json()
+    u = requests.get(f"{API}/users", params={"login": login}, headers=H, timeout=30).json()
     if not u.get("data"):
         return {"error": f"no such channel: {login}"}
     bid = u["data"][0]["id"]
@@ -109,7 +114,7 @@ def connect_recent_clips(login, twitch, db, days=14, max_clips=300):
         p = {"broadcaster_id": bid, "started_at": started, "first": 100}
         if cursor:
             p["after"] = cursor
-        r = requests.get(f"{API}/clips", params=p, headers=H).json()
+        r = requests.get(f"{API}/clips", params=p, headers=H, timeout=30).json()
         batch = r.get("data", [])
         clips += batch
         cursor = r.get("pagination", {}).get("cursor")
@@ -124,7 +129,7 @@ def connect_recent_clips(login, twitch, db, days=14, max_clips=300):
     vod_meta = {}
     for i in range(0, len(vod_ids), 100):
         ids = vod_ids[i:i + 100]
-        r = requests.get(f"{API}/videos", params=[("id", v) for v in ids], headers=H).json()
+        r = requests.get(f"{API}/videos", params=[("id", v) for v in ids], headers=H, timeout=30).json()
         for v in r.get("data", []):
             vod_meta[v["id"]] = v
 
@@ -149,8 +154,12 @@ def connect_recent_clips(login, twitch, db, days=14, max_clips=300):
             url=c.get("url"), title=(c.get("title") or "")[:500],
             duration=int(c.get("duration") or 0), creator_handle=login,
             views=c.get("view_count"), metrics_captured_at=now)
-        _upsert_edge(db, clip_node, parent, float(c["vod_offset"]), 1.0, "twitch_native",
-                     detail={"views": c.get("view_count"), "created_at": c.get("created_at")})
+        # vod_offset is where the clip ENDS (Twitch captures the seconds before the
+        # clipper clicks), so the content START = vod_offset - clip_duration.
+        start = max(0.0, float(c["vod_offset"]) - float(c.get("duration") or 0))
+        _upsert_edge(db, clip_node, parent, start, 1.0, "twitch_native",
+                     detail={"views": c.get("view_count"), "created_at": c.get("created_at"),
+                             "vod_offset_end": c.get("vod_offset"), "clip_duration": c.get("duration")})
         edges += 1
     db.commit()
     return {

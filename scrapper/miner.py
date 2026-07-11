@@ -11,13 +11,20 @@ Reuses the production sensor stack (ProductionAnalyzer._analyze_live_segment) so
 fingerprint is identical to what the live pipeline produces. Platform-agnostic —
 works for Twitch now and YouTube/TikTok edges later, unchanged.
 """
+# --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
+import os as _os, sys as _sys
+_HERE=_os.path.dirname(_os.path.abspath(__file__))
+for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
+    if _p not in _sys.path: _sys.path.insert(0, _p)
 import os
 import random
+import shutil
 import tempfile
 import subprocess
 from pathlib import Path
 
 import numpy as np
+from sqlalchemy import or_
 
 from database_models import MediaNode, MediaEdge, TrainingExample
 from deeplearning import build_fingerprint, build_model_input, compute_relative_label
@@ -42,9 +49,11 @@ def creator_baseline(db, creator_handle, floor=10.0):
 
 def _download_window(url, start, end, out):
     """Download just [start,end] of a source at low res (no full-VOD download)."""
+    import sys
     subprocess.run(
-        ["yt-dlp", "-q", "-f", "worst", "--download-sections", f"*{start}-{end}",
-         "--force-keyframes-at-cuts", "-o", out, url],
+        # venv's yt-dlp (PATH-independent); no --force-keyframes-at-cuts (ffmpeg code 8 on YouTube)
+        [sys.executable, "-m", "yt_dlp", "-q", "-f", "worst",
+         "--download-sections", f"*{start}-{end}", "-o", out, url],
         check=True, timeout=240,
     )
 
@@ -67,9 +76,15 @@ def mine_vod(vod_external_id, db, analyzer, n_pos=5, n_neg=10, win=30):
            .filter_by(platform="twitch", media_type="vod", external_id=str(vod_external_id)).first())
     if not vod:
         return {"error": "VOD not in media graph (run the connector first)"}
-    edges = db.query(MediaEdge).filter_by(parent_id=vod.id).all()
+    # GATE: only mine from human-VERIFIED edges (or twitch_native, which are ground
+    # truth from Twitch's own vod_offset). Unverified aligner output is never turned
+    # into training data — so nothing bad reaches the model, nothing needs resetting.
+    edges = (db.query(MediaEdge)
+             .filter(MediaEdge.parent_id == vod.id,
+                     or_(MediaEdge.verified.is_(True), MediaEdge.method == "twitch_native"))
+             .all())
     if not edges:
-        return {"error": "no clip edges for this VOD"}
+        return {"error": "no verified/native edges for this VOD (verify in the UI first)"}
 
     baseline = creator_baseline(db, vod.creator_handle)   # per-creator, floored
     context = {"source_views": vod.views or 0, "source_followers": 0,
@@ -119,4 +134,5 @@ def mine_vod(vod_external_id, db, analyzer, n_pos=5, n_neg=10, win=30):
         _store(off, False, None)
 
     db.commit()
+    shutil.rmtree(tmp, ignore_errors=True)
     return {"vod": str(vod_external_id), "baseline_views": baseline, **written}

@@ -38,3 +38,7 @@ src/models/
 src/storage/
 storage/
 *.mp4
+
+# Kept low-res source videos + yt-dlp partials (scrapper backbone; data, not code)
+scrapper/source_store/
+*.part
