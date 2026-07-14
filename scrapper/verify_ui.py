@@ -19,8 +19,8 @@ for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-import database_models as dm
-from database_models import MediaNode, MediaEdge
+import src.database_models as dm
+from src.database_models import MediaNode, MediaEdge
 
 app = FastAPI()
 _engine = dm.create_database_engine()
