@@ -2,7 +2,7 @@
 Alignment fingerprint — a time-indexed IDENTITY signature used to match a clip to
 the source VOD/video window it came from.
 
-This is DIFFERENT from deeplearning.build_fingerprint (the 32-dim CONTENT
+This is DIFFERENT from fingerprint.build_fingerprint (the 32-dim CONTENT
 fingerprint that judges clip-worthiness). This one answers a different question:
 "is this the SAME footage as that VOD window, and WHERE?"
 
@@ -85,18 +85,6 @@ def visual_signature(path, sample_fps: float = 1.0):
 # ----------------------------------------------------------------------------
 # Audio signature: L2-normalized chroma vector per ~second.
 # ----------------------------------------------------------------------------
-def audio_signature(path, hop_seconds: float = 1.0, sr: int = 22050) -> np.ndarray:
-    """Time-indexed audio signature: (T, 12) chroma, one row ~ per hop_seconds."""
-    import librosa
-    y, _ = librosa.load(str(path), sr=sr, mono=True)
-    if y.size == 0:
-        return np.zeros((0, 12), dtype=np.float32)
-    hop = int(hop_seconds * sr)
-    chroma = librosa.feature.chroma_stft(y=y, sr=sr, hop_length=hop, n_fft=2048)  # 12 x T
-    chroma = chroma / (np.linalg.norm(chroma, axis=0, keepdims=True) + 1e-8)
-    return chroma.T.astype(np.float32)
-
-
 # ----------------------------------------------------------------------------
 # Matching: slide the clip's sequence over the source, best offset per signal.
 # ----------------------------------------------------------------------------
@@ -211,19 +199,6 @@ def _slide_visual(clip, source):
         sim = np.mean([1.0 - _hamming(cb[k], sb[off + k]) / 64.0 for k in range(L)])
         if sim > best[1]:
             best = (st[off], float(sim))
-    return best
-
-
-def _slide_audio(clip: np.ndarray, source: np.ndarray, hop_seconds: float = 1.0):
-    """Return (offset_seconds, cosine similarity 0-1) of best audio alignment."""
-    if clip.shape[0] == 0 or source.shape[0] < clip.shape[0]:
-        return (None, 0.0)
-    L = clip.shape[0]
-    best = (None, -1.0)
-    for off in range(0, source.shape[0] - L + 1):
-        sim = float(np.mean(np.sum(clip * source[off:off + L], axis=1)))  # cosine (rows are unit)
-        if sim > best[1]:
-            best = (off * hop_seconds, sim)
     return best
 
 

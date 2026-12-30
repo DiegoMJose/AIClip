@@ -32,7 +32,7 @@ The repo has **two separate systems** that share `database_models.py`. Confusing
 most common way to get lost:
 
 - **PRODUCT (`src/`)** — "given this creator's video, which moments should be clipped?"
-  `analyzer.py` orchestrates: sensors → `deeplearning.py` ranks → `clipper.py` renders.
+  `analyzer.py` orchestrates: sensors → `suggestions.py` ranks → `clipper.py` renders.
 - **CORPUS (`scrapper/`)** — "where did this clip actually come from?" Scrape across platforms,
   trace clips back to their true source by CONTENT (the "video Shazam"), human-verify, and mine
   verified clip↔source edges into `(X, y)` training rows. This is what feeds the product's ML
@@ -158,7 +158,7 @@ shared-sound false positive. It is starved of motion, not too strict.
 
 ## Build order — status
 - **Step 1 Consolidate — DONE.** `base_analyzer.py` holds the shared OpenCV/librosa layer;
-  analyzers inherit it; `analyzer.py` imports the real ML from `deeplearning.py`.
+  analyzers inherit it; `analyzer.py` imports the real ML (now `classifier.py`, `suggestions.py`, `ranker.py`).
 - **Step 2 Clipper — DONE.** `clipper.py` exists (analysis low-res, final clips high-res).
 - **Step 3 Whisper — DONE.** `transcriber.py` (own module, cheap-filter-first, VAD-gated).
 - **Step 4 Relative thresholds — standing rule.** NO hardcoded `if energy > X`. Rank moments
@@ -244,8 +244,11 @@ real time; monitor for scraping breakage. Don't start these unasked; raise them 
 - `transcriber.py` — Whisper words sense (frozen pre-trained sensor; we never train it).
 - `visual_sensors.py` — rich visual senses (faces / pose / on-screen text), lazily loaded + self-gated.
 - `twitch_chat.py` — chat velocity as a viral signal (real chat via GQL, not OCR).
-- `deeplearning.py` — the PyTorch stack: ContentClassifierNet, ViralPredictorNet, ClipApprovalNet,
-  FeatureExtractor, SyntheticDataGenerator, ModelTrainer.
+- `features.py` (FeatureExtractor) · `networks.py` (the three nets) · `classifier.py`
+  (ContentClassifier) · `suggestions.py` (ClipSuggestionEngine) · `fingerprint.py` (ranker input +
+  label) · `ranker.py` (ClipRanker, train_ranker) · `synthetic_data.py` · `training.py`
+  (ModelTrainer). Split from the old `deeplearning.py`. Ranking is UNTRAINED: the scores behind
+  `rank_windows` come from random weights, so clip order means nothing yet.
 - `clipper.py` — renders clips from ML timestamps (ffmpeg).
 - `caption_generator.py` — Claude API captions (only paid call; tiny cost). Uses the older
   `claude-3-5-haiku-20241022`; check it's still served before relying on it.

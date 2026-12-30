@@ -5,12 +5,12 @@ WHERE THIS SITS (senses vs judgment vs hands):
     OpenCV  -> sees motion/brightness/color/edges   (low-level visual stats)
     librosa -> hears energy/loudness/frequency       (low-level audio stats)
     Whisper -> reads the ACTUAL WORDS                 (semantic content)   <-- this file
-    nets    -> judge / rank                           (deeplearning.py)
+    nets    -> judge / rank                           (ranker.py)
     clipper -> render                                 (later)
 
 Whisper is a FROZEN, pre-trained model (OpenAI trained it; we never train it).
 It is a sensor: audio in, text out. The only learning in this project is our own
-nets in deeplearning.py.
+networks in networks.py.
 
 COST CONTROL — the three-tier funnel (cheapest -> most expensive):
     1. librosa + ranking (already done upstream): pick the top candidate windows
@@ -111,9 +111,9 @@ class Transcriber:
             try:
                 return self._model.transcribe(audio, vad_filter=True, **common)
             except Exception as e:
-                print(f"   ⚠️  VAD unavailable ({type(e).__name__}); "
+                print(f"   Warning: VAD unavailable ({type(e).__name__}); "
                       f"falling back to no-VAD transcription.")
-                self.use_vad = False     # stop retrying VAD this session
+                self.use_vad = False     # do not retry VAD
         return self._model.transcribe(audio, vad_filter=False, **common)
 
     # ------------------------------------------------------------------
@@ -226,7 +226,7 @@ class Transcriber:
         """
         Turn raw transcript into numeric features + text + word timestamps.
 
-        Numeric features are candidates for the net input at Step 5 (training);
+        Numeric features are candidates for the ranker input;
         until then they enrich ranking heuristically. The text feeds title/caption
         generation, and 'words' feeds the clipper's caption alignment.
         """

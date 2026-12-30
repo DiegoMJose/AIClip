@@ -8,8 +8,7 @@ WHAT THIS DOES:
 6. User reports performance later
 7. AI learns from feedback
 
-The ML judgment (ContentClassifier + ClipSuggestionEngine) lives in
-deeplearning.py and is imported below. This module is the orchestrator: it
+Scoring lives in classifier.py, suggestions.py and ranker.py. This module is the orchestrator: it
 routes a URL to the right platform analyzer, runs the shared OpenCV/librosa
 measurements, hands the numbers to the ML, and persists the results.
 """
@@ -42,8 +41,10 @@ from youtCV import VideoAnalyzer
 from twitCV import TwitchAnalyzer
 
 # Real ML stack (PyTorch) — judgment engine
-from deeplearning import (ContentClassifier, ClipSuggestionEngine, build_fingerprint,
-                          fingerprint_to_vector, ClipRanker, build_model_input)
+from classifier import ContentClassifier
+from suggestions import ClipSuggestionEngine
+from fingerprint import build_fingerprint, fingerprint_to_vector, build_model_input
+from ranker import ClipRanker
 from transcriber import Transcriber
 from clipper import Clipper
 from visual_sensors import VisualCoordinator
@@ -53,10 +54,8 @@ from twitch_chat import TwitchChat
 # ============================================================================
 # MAIN SYSTEM - User-Driven Analysis & Clip Management
 #
-# NOTE: ContentClassifier (PyTorch nets + FeatureExtractor) and
-# ClipSuggestionEngine now live in deeplearning.py and are imported above.
-# The placeholder heuristic versions that used to live here were removed in
-# Step 1 (Consolidate); this orchestrator drives the real ML.
+# Scoring lives in classifier.py, suggestions.py and ranker.py. This module only
+# coordinates: download, measure, rank, save.
 # ============================================================================
 
 def _parse_twitch_duration(s: Optional[str]) -> Optional[int]:
@@ -104,24 +103,24 @@ class ProductionAnalyzer:
         self.twitch = TwitchAnalyzer(api_keys['TWITCH_ID'], api_keys['TWITCH_SECRET'])
         self.tiktok = TikTokAnalyzer(api_keys['APIFY_API_KEY'])
 
-        # Initialize AI classifier (real PyTorch stack from deeplearning.py)
+        # Initialize AI classifier (PyTorch networks, currently untrained)
         self.classifier = ContentClassifier(models_dir="./models")
 
         # Initialize suggestion engine
         self.suggestion_engine = ClipSuggestionEngine(self.classifier)
 
-        # Trained RANKER (M1 wiring): consumes the real 32-dim fingerprint +
-        # source/baseline context. Untrained for now → heuristic z-score ranking
-        # still drives ordering; once a trained model is loaded (M4) it activates
-        # and every suggestion gets a `model_score`.
+        # Learned ranker: scores the 32-number fingerprint plus source context.
+        # No trained model exists yet, so it stays inactive and ordering comes from
+        # ClipSuggestionEngine. Once a trained model loads, every suggestion also
+        # gets a `model_score`.
         self.ranker = ClipRanker()
         try:
             ranker_path = os.path.join("./models", "clip_ranker")
             if os.path.exists(ranker_path + ".pth"):
                 self.ranker.load(ranker_path)
-                print("✅ ClipRanker: trained model loaded")
+                print("ClipRanker: trained model loaded")
         except Exception as e:
-            print(f"   (ClipRanker untrained — heuristic ranking in use: {e})")
+            print(f"   (ClipRanker model could not be loaded: {e})")
 
         # Whisper "words" sensor. Construction is cheap (model loads lazily on
         # first transcription). If faster-whisper isn't installed, transcription
@@ -138,7 +137,7 @@ class ProductionAnalyzer:
         # Twitch chat (real chat data, not OCR) — chat velocity = a top viral signal.
         self.chat = TwitchChat()
 
-        print("✅ ProductionAnalyzer initialized")
+        print("ProductionAnalyzer initialized")
         print(f"   Storage: {self.storage_dir}")
 
     # ========================================================================
@@ -164,15 +163,15 @@ class ProductionAnalyzer:
                   raw_suggestions}
         """
         print(f"\n{'='*70}")
-        print(f"🎬 USER REQUESTED VIDEO ANALYSIS")
+        print(f"USER REQUESTED VIDEO ANALYSIS")
         print(f"{'='*70}")
         print(f"URL: {url}\n")
 
         try:
             platform = self._detect_platform(url)
-            print(f"📱 Platform: {platform}")
+            print(f"Platform: {platform}")
 
-            print("\n📊 Extracting metadata...")
+            print("\nExtracting metadata...")
             metadata = self._extract_metadata(url, platform)
             print(f"   Title: {str(metadata.get('title', 'Unknown'))[:50]}")
             print(f"   Duration: {metadata.get('duration', 0)}s")
@@ -187,7 +186,7 @@ class ProductionAnalyzer:
             return self._finalize_analysis(url, platform, metadata, suggestions, analysis_info)
 
         except Exception as e:
-            print(f"\n❌ Error during analysis: {e}")
+            print(f"\nError during analysis: {e}")
             import traceback
             traceback.print_exc()
             return {'success': False, 'error': str(e), 'url': url}
@@ -195,16 +194,16 @@ class ProductionAnalyzer:
     def _collect_oneshot(self, url: str, platform: str,
                          metadata: Dict) -> Tuple[List[Dict], Dict]:
         """One-shot path (YouTube/TikTok): download whole video, analyze once."""
-        print("\n📥 Downloading video...")
+        print("\nDownloading video...")
         video_path = self._download_video(url, platform, metadata)
         print(f"   Saved to: {video_path.name}")
 
-        print("\n🔊 Extracting audio...")
+        print("\nExtracting audio...")
         audio_bytesio = self._extract_audio(video_path, platform)
         print(f"   Audio extracted: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
 
         # Single decode pass -> per-window feature timeline.
-        print("\n🎥 Windowed analysis (single-pass OpenCV + Librosa)...")
+        print("\nWindowed analysis (single-pass OpenCV + Librosa)...")
         windowed = self._analyze_windowed(video_path, audio_bytesio, platform)
         windows = windowed['windows']
         # Presence-union gate: drop dead air only; keep all content-bearing windows
@@ -213,7 +212,7 @@ class ProductionAnalyzer:
         print(f"   Built {len(windows)} windows | {len(live)} live (presence-gated) "
               f"| scene changes: {len(windowed['scene_changes'])}")
 
-        print("\n🤖 Ranking windows (relative scoring + dedupe)...")
+        print("\nRanking windows (relative scoring + dedupe)...")
         suggestions = self.suggestion_engine.rank_windows(live, metadata, video_path)
 
         suggestions = self._transcribe_and_enrich(suggestions, audio_bytesio)
@@ -250,7 +249,7 @@ class ProductionAnalyzer:
             t = int(t)
             return f"{t // 60}:{t % 60:02d}"
 
-        print(f"\n🎞️  Twitch VOD: {total/3600:.1f}h → {n} segment(s) of {segment_minutes} min")
+        print(f"\nTwitch VOD: {total/3600:.1f}h → {n} segment(s) of {segment_minutes} min")
 
         all_suggestions: List[Dict] = []
         for idx in range(n):
@@ -281,7 +280,7 @@ class ProductionAnalyzer:
                 all_suggestions.extend(segs)
                 print(f"   +{len(segs)} candidate clips")
             except Exception as e:
-                print(f"   ⚠️  Segment {idx} failed (skipped): {e}")
+                print(f"   Warning: Segment {idx} failed (skipped): {e}")
             finally:
                 if seg_path:
                     try:
@@ -309,9 +308,9 @@ class ProductionAnalyzer:
             self.transcriber.transcribe_candidates(suggestions, audio_bytesio)
             suggestions = self.suggestion_engine.enrich_with_transcripts(suggestions)
         except ImportError as e:
-            print(f"   ⚠️  Transcription unavailable, content-only ranking: {e}")
+            print(f"   Warning: Transcription unavailable, content-only ranking: {e}")
         except Exception as e:
-            print(f"   ⚠️  Transcription failed, content-only ranking: {e}")
+            print(f"   Warning: Transcription failed, content-only ranking: {e}")
         return suggestions
 
     def _add_visual_features(self, suggestions: List[Dict], video_path,
@@ -330,7 +329,7 @@ class ProductionAnalyzer:
                     video_path, float(s['start_time']), float(s['end_time']),
                     sample_fps=sample_fps)
             except Exception as e:
-                print(f"   ⚠️  Visual analysis skipped for a clip: {e}")
+                print(f"   Warning: Visual analysis skipped for a clip: {e}")
         return suggestions
 
     def _add_chat_features(self, suggestions: List[Dict], url: str,
@@ -342,7 +341,7 @@ class ProductionAnalyzer:
             for s in suggestions:
                 s['chat'] = self.chat.window_features(msgs, s['start_time'], s['end_time'])
         except Exception as e:
-            print(f"   ⚠️  Chat fetch skipped: {e}")
+            print(f"   Warning: Chat fetch skipped: {e}")
         return suggestions
 
     def _finalize_analysis(self, url: str, platform: str, metadata: Dict,
@@ -357,17 +356,17 @@ class ProductionAnalyzer:
 
         # Trained ranker (when available) scores each candidate from the real
         # fingerprint. Attached as `model_score` but NOT used for ordering until
-        # we trust it (M4) — heuristic ranking still drives the worklist for now.
+        # it is trained; ClipSuggestionEngine sets the order until then.
         self._attach_model_scores(suggestions, metadata)
 
-        print(f"\n✅ Analysis complete! Found {len(suggestions)} potential clips")
+        print(f"\nAnalysis complete! Found {len(suggestions)} potential clips")
         for i, sug in enumerate(suggestions, 1):
             print(f"   {i}. {sug.get('suggested_title', 'Clip')} - Score: {sug['viral_score']:.1f}/10")
 
         # Save only when we actually have a DB session (tests run with None).
         video_queue_id = None
         if self.db is not None:
-            print("\n💾 Saving to database (pending user review)...")
+            print("\nSaving to database (pending user review)...")
             video_queue_id = self._save_pending_analysis(url, platform, metadata, None, suggestions)
         else:
             print("\n(no DB session — skipping save)")
@@ -390,17 +389,17 @@ class ProductionAnalyzer:
 
     def _ranker_context(self, metadata: Dict) -> Dict:
         """Source/baseline context for the ranker. Baseline is filled from the DB
-        once enough performance data exists (M3/M4); 0 = cold-start neutral."""
+        once enough performance data exists; 0 = cold-start neutral."""
         return {
             'source_views': metadata.get('view_count', 0) or metadata.get('views', 0),
             'source_followers': metadata.get('uploader_followers', 0),
-            'baseline_median_views': 0,   # TODO(M4): creator/niche median from ClipPerformance
+            'baseline_median_views': 0,   # TODO: creator/niche median from ClipPerformance
         }
 
     def _attach_model_scores(self, suggestions: List[Dict], metadata: Dict) -> None:
         """If a trained ranker is loaded, score each candidate from its REAL
         fingerprint and attach `model_score`. No-op while untrained (ordering stays
-        on the heuristic z-score until we trust the model in M4)."""
+        on the relative z-score until a trained model has been validated)."""
         if not getattr(self, 'ranker', None) or not self.ranker.is_trained or not suggestions:
             return
         try:
@@ -408,7 +407,7 @@ class ProductionAnalyzer:
             for s, sc in zip(suggestions, scores):
                 s['model_score'] = sc
         except Exception as e:
-            print(f"   ⚠️  ranker scoring skipped: {e}")
+            print(f"   Warning: ranker scoring skipped: {e}")
 
     def analyze_live_stream(self, channel_name: str, segment_minutes: int = 2,
                             max_segments: Optional[int] = None,
@@ -459,7 +458,7 @@ class ProductionAnalyzer:
             'viewer_count': stream_info.get('viewer_count', 0),
             'duration': 0,
         }
-        print(f"\n{'='*70}\n🔴 LIVE: {channel_name} — {stream_meta['title'][:50]}\n{'='*70}")
+        print(f"\n{'='*70}\nLIVE: {channel_name} — {stream_meta['title'][:50]}\n{'='*70}")
 
         seg_seconds = segment_minutes * 60
         all_suggestions: List[Dict] = []
@@ -485,12 +484,12 @@ class ProductionAnalyzer:
                     try:
                         seg_path = record_future.result(timeout=seg_seconds + 180)
                     except Exception as e:
-                        print(f"   ⚠️  Recording {recording_idx} failed/timed out: {e}")
+                        print(f"   Warning: Recording {recording_idx} failed/timed out: {e}")
                         seg_path = None
                     try:
                         chat_msgs = chat_future.result(timeout=seg_seconds + 180) if chat_future else []
                     except Exception as e:
-                        print(f"   ⚠️  Chat capture {recording_idx} failed: {e}")
+                        print(f"   Warning: Chat capture {recording_idx} failed: {e}")
                         chat_msgs = []
 
                     analyzing_idx = recording_idx
@@ -500,7 +499,7 @@ class ProductionAnalyzer:
                     try:
                         still_live_now = tw.is_channel_live(channel_name) is not None
                     except Exception as e:
-                        print(f"   ⚠️  Live check failed (treating as ended): {e}")
+                        print(f"   Warning: Live check failed (treating as ended): {e}")
                         still_live_now = False
 
                     if (seg_path is not None and not tw.stop_event.is_set()
@@ -528,7 +527,7 @@ class ProductionAnalyzer:
                             seg_suggestions, seg_duration = self._analyze_live_segment(
                                 seg_path, stream_meta, offset, top_k_per_segment, chat_msgs)
                         except Exception as e:
-                            print(f"   ⚠️  Analysis of chunk {analyzing_idx} failed (skipped): {e}")
+                            print(f"   Warning: Analysis of chunk {analyzing_idx} failed (skipped): {e}")
                             seg_suggestions, seg_duration = [], float(seg_seconds)
                         # Advance the content clock by ACTUAL recorded duration
                         # (ad-free); fall back to nominal if unknown.
@@ -539,7 +538,7 @@ class ProductionAnalyzer:
                                 on_suggestion(s)
                             else:
                                 tr = s.get("transcript", {})
-                                print(f"   💡 candidate clip {analyzing_idx}.{j}  "
+                                print(f"   candidate clip {analyzing_idx}.{j}  "
                                       f"@ {_mmss(s['start_time'])}–{_mmss(s['end_time'])}  "
                                       f"score={s['viral_score']:.1f}  words={tr.get('word_count', 0)}")
                                 if tr.get("transcript"):
@@ -554,7 +553,7 @@ class ProductionAnalyzer:
                 # Signal any in-flight recording to stop BEFORE the executor waits on it.
                 tw.stop_event.set()
 
-        print(f"\n{'='*70}\n✅ STREAM ENDED — {len(all_suggestions)} total suggestions\n{'='*70}")
+        print(f"\n{'='*70}\nSTREAM ENDED — {len(all_suggestions)} total suggestions\n{'='*70}")
         result = {
             'success': True,
             'stream_info': stream_meta,
@@ -594,7 +593,7 @@ class ProductionAnalyzer:
             self.transcriber.transcribe_candidates(suggestions, audio)
             suggestions = self.suggestion_engine.enrich_with_transcripts(suggestions)
         except Exception as e:
-            print(f"   ⚠️  Transcription skipped (content-only): {e}")
+            print(f"   Warning: Transcription skipped (content-only): {e}")
         # Visual sensors (segment-relative times on seg_path).
         suggestions = self._add_visual_features(suggestions, seg_path)
         # Live chat velocity (chat_msgs are relative to this segment's start, so
@@ -637,7 +636,7 @@ class ProductionAnalyzer:
         start = float(start_override if start_override is not None else suggestion['start_time'])
         end = float(end_override if end_override is not None else suggestion['end_time'])
 
-        print(f"🎬 Rendering clip [{start:.0f}-{end:.0f}s] at full quality...")
+        print(f"Rendering clip [{start:.0f}-{end:.0f}s] at full quality...")
         clip_path = self.clipper.clip_suggestion(
             suggestion,
             source_url=suggestion.get('source_url'),
@@ -648,14 +647,14 @@ class ProductionAnalyzer:
 
         # --- Persist (guarded: tests run without a DB session) ---
         if self.db is None:
-            print(f"✅ Clip rendered: {clip_path} (no DB — not recorded)")
+            print(f"Clip rendered: {clip_path} (no DB — not recorded)")
             return str(clip_path)
 
         # Update the EXISTING suggested candidate row (no duplicate): the clip we
         # scored becomes the approved/rendered one.
         clip = self._find_clip(suggestion, video_queue_id)
         if clip is None:
-            print(f"⚠️  No persisted candidate matched; rendered {clip_path} but not linked in DB")
+            print(f"Warning: No persisted candidate matched; rendered {clip_path} but not linked in DB")
             return str(clip_path)
 
         adjusted = start_override is not None or end_override is not None
@@ -670,7 +669,7 @@ class ProductionAnalyzer:
         clip.updated_at = datetime.now(timezone.utc)
         self.db.commit()
 
-        print(f"✅ Clip approved & rendered: {clip.title} (ID {clip.id})")
+        print(f"Clip approved & rendered: {clip.title} (ID {clip.id})")
         return clip.id
 
     def _find_clip(self, suggestion: Dict, video_queue_id: Optional[str] = None):
@@ -710,19 +709,19 @@ class ProductionAnalyzer:
             reason: Optional reason, stored on the row.
         """
         if self.db is None:
-            print(f"🗑️  Rejection noted (no DB): {suggestion.get('suggested_title', '')}")
+            print(f"Rejection noted (no DB): {suggestion.get('suggested_title', '')}")
             return None
 
         clip = self._find_clip(suggestion, video_queue_id)
         if clip is None:
-            print("⚠️  No persisted candidate matched to reject")
+            print("Warning: No persisted candidate matched to reject")
             return None
 
         clip.status = 'rejected'
         clip.notes = reason or 'rejected'
         clip.updated_at = datetime.now(timezone.utc)
         self.db.commit()
-        print(f"🗑️  Clip rejected (kept as negative signal): {clip.title} (ID {clip.id})")
+        print(f"Clip rejected (kept as negative signal): {clip.title} (ID {clip.id})")
         return clip.id
 
     def approve_all_clips(self, video_queue_id: str, suggestions: List[Dict]) -> List[str]:
@@ -754,7 +753,7 @@ class ProductionAnalyzer:
             video_queue.clips_generated = len(clip_ids)
             self.db.commit()
 
-        print(f"\n✅ Approved all {len(clip_ids)} clips")
+        print(f"\nApproved all {len(clip_ids)} clips")
         return clip_ids
 
     def track_performance(self, clip_id: str, views: int, likes: int = 0,
@@ -814,10 +813,10 @@ class ProductionAnalyzer:
         # "how well did this do FOR THIS creator", not an absolute view count.
         actual_score = self._relative_performance_score(clip, views)
 
-        print(f"\n📊 Performance tracked for: {clip.title}")
+        print(f"\nPerformance tracked for: {clip.title}")
         print(f"   Predicted score: {predicted_score:.1f}/10")
         print(f"   Actual score: {actual_score:.1f}/10")
-        print(f"   Accuracy: {'✅ Good' if abs(predicted_score - actual_score) < 2 else '⚠️  Needs improvement'}")
+        print(f"   Accuracy: {'Good' if abs(predicted_score - actual_score) < 2 else 'Needs improvement'}")
 
         # This data is now in the database for retraining your model!
 
@@ -1099,7 +1098,7 @@ class ProductionAnalyzer:
 
         # Persist EVERY candidate clip (positives + negatives) with its fingerprint.
         self._persist_clips(streamer.id, video_queue.id, suggestions)
-        print(f"   ✅ Saved source + {len(suggestions)} candidate clips (queue ID: {video_queue.id})")
+        print(f"   Saved source + {len(suggestions)} candidate clips (queue ID: {video_queue.id})")
         return video_queue.id
 
     def _persist_clips(self, streamer_id: str, source_video_id: str,
@@ -1192,7 +1191,7 @@ class ProductionAnalyzer:
         )
         self.db.add(video_queue); self.db.commit()
         self._persist_clips(streamer.id, video_queue.id, suggestions)
-        print(f"   ✅ Live capture saved (partial): stream={stream.id} "
+        print(f"   Live capture saved (partial): stream={stream.id} "
               f"queue={video_queue.id} clips={len(suggestions)}")
         return stream.id, video_queue.id
 
@@ -1210,11 +1209,11 @@ class ProductionAnalyzer:
             vod_meta = (data.get("data") or [{}])[0]
         stream_id = vod_meta.get("stream_id")
         if not stream_id:
-            print(f"   ⚠️  VOD {vod_id} has no stream_id; treat as fresh VOD")
+            print(f"   Warning: VOD {vod_id} has no stream_id; treat as fresh VOD")
             return None
         stream = self.db.query(Stream).filter_by(platform_stream_id=str(stream_id)).first()
         if stream is None:
-            print(f"   ℹ️  No live capture for stream_id {stream_id}; fresh VOD")
+            print(f"   No live capture for stream_id {stream_id}; fresh VOD")
             return None
 
         vq = (self.db.query(VideoQueue)
@@ -1234,18 +1233,9 @@ class ProductionAnalyzer:
         stream.resulting_vod_id = vq.id if vq else None
         stream.ended_at = datetime.now(timezone.utc)
         self.db.commit()
-        print(f"   ✅ Reconciled live→VOD: stream {stream.id} → VOD {vod_id} "
+        print(f"   Reconciled live→VOD: stream {stream.id} → VOD {vod_id} "
               f"(queue {vq.id if vq else None} now completed)")
         return vq.id if vq else None
-
-    def _move_to_permanent_storage(self, temp_path: Path, identifier: str) -> Path:
-        """Move file from temp to permanent storage"""
-        import shutil
-
-        permanent_path = self.storage_dir / f"{identifier}{temp_path.suffix}"
-        shutil.copy2(temp_path, permanent_path)
-
-        return permanent_path
 
     def _format_suggestion(self, suggestion: Dict) -> Dict:
         """Format suggestion for display to user"""

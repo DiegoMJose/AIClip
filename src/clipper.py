@@ -3,7 +3,7 @@ clipper.py — the "hands" of the Viral Clipper pipeline.
 
 WHERE THIS SITS (senses vs judgment vs hands):
     OpenCV / librosa / Whisper -> senses   (measure)        base_analyzer / transcriber
-    deeplearning nets          -> judgment (rank)           deeplearning.py
+    networks                   -> judgment (rank)           suggestions.py, ranker.py
     Clipper                    -> hands    (render)          THIS FILE
 
 The Clipper takes a ranked suggestion's ABSOLUTE timestamps and produces a real
@@ -79,7 +79,7 @@ class Clipper:
 
         self._run(cmd, timeout=timeout, what="yt-dlp clip fetch")
         self._verify(out)
-        print(f"✅ Clip: {out.name} ({out.stat().st_size/1e6:.1f} MB, "
+        print(f"Clip: {out.name} ({out.stat().st_size/1e6:.1f} MB, "
               f"{end_time - start_time:.0f}s)")
         return out
 
@@ -112,7 +112,7 @@ class Clipper:
         ]
         self._run(cmd, timeout=timeout, what="ffmpeg cut")
         self._verify(out)
-        print(f"✅ Clip: {out.name} ({out.stat().st_size/1e6:.1f} MB, "
+        print(f"Clip: {out.name} ({out.stat().st_size/1e6:.1f} MB, "
               f"{end_time - start_time:.0f}s)")
         return out
 

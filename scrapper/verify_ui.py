@@ -67,8 +67,8 @@ ROW = """<div class=e>
    ({cplat} · {cviews} views)</div>
  <div class=meta>source: <a href="{slink}" target=_blank>↗ open "{stitle}" @ {tstamp}</a> ({splat})</div>
  <form method=post style="margin-top:8px">
-   <button class=ok formaction="/verify/{eid}">✓ Correct</button>
-   <button class=no formaction="/reject/{eid}">✗ Wrong</button>
+   <button class=ok formaction="/verify/{eid}">Correct</button>
+   <button class=no formaction="/reject/{eid}">Wrong</button>
  </form>
 </div>"""
 
@@ -96,7 +96,7 @@ def index():
                 cviews=f"{c.views:,}" if c.views else "?",
                 slink=_source_link(s, o), stitle=(s.title or "source")[:40],
                 tstamp=f"{o//3600}h{(o%3600)//60:02d}m{o%60:02d}s", splat=s.platform, eid=e.id)
-        empty = "" if rows else "<p>Nothing pending — all edges verified. 🎉</p>"
+        empty = "" if rows else "<p>Nothing pending — all edges verified. </p>"
         return PAGE.format(n=len(edges), rows=rows, empty=empty)
     finally:
         db.close()

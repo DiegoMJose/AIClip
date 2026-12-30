@@ -1,5 +1,5 @@
 """
-M3 miner — turns the media graph into (X, y) training rows. PURE DATA COLLECTION:
+Miner: turns the media graph into (X, y) training rows. PURE DATA COLLECTION:
 it writes TrainingExample rows and trains NOTHING.
 
 For a source node (VOD/video) it:
@@ -27,7 +27,7 @@ import numpy as np
 from sqlalchemy import or_
 
 from database_models import MediaNode, MediaEdge, TrainingExample
-from deeplearning import build_fingerprint, build_model_input, compute_relative_label
+from fingerprint import build_fingerprint, build_model_input, compute_relative_label
 
 
 def creator_baseline(db, creator_handle, floor=10.0):

@@ -30,18 +30,18 @@ class TikTokAnalyzer(BaseAnalyzer):
         # Verify yt-dlp is installed
         self._check_ytdlp()
 
-        print(f"✅ TikTokAnalyzer initialized | Temp dir: {self.temp_dir}")
+        print(f"TikTokAnalyzer initialized | Temp dir: {self.temp_dir}")
 
     def _check_ytdlp(self):
         """Verify yt-dlp is installed"""
         try:
             result = subprocess.run(['yt-dlp', '--version'], capture_output=True, text=True)
             if result.returncode == 0:
-                print(f"✅ yt-dlp version: {result.stdout.strip()}")
+                print(f"yt-dlp version: {result.stdout.strip()}")
             else:
                 raise FileNotFoundError
         except FileNotFoundError:
-            print("⚠️  WARNING: yt-dlp not found! Install with: pip install yt-dlp")
+            print("WARNING: yt-dlp not found! Install with: pip install yt-dlp")
 
     def __enter__(self):
         return self
@@ -67,7 +67,7 @@ class TikTokAnalyzer(BaseAnalyzer):
                 "proxyConfiguration": {"useApifyProxy": True},
             }
 
-            print(f"🔍 Fetching TikTok metadata: {url}")
+            print(f"Fetching TikTok metadata: {url}")
             run = actor_client.call(run_input=run_input)
 
             dataset_client = self.apify_client.dataset(run["defaultDatasetId"])
@@ -77,13 +77,13 @@ class TikTokAnalyzer(BaseAnalyzer):
                 raise Exception("No data returned from Apify scraper")
 
             item = items[0]
-            print(f"✅ Got data from Apify. Keys: {list(item.keys())}")
+            print(f"Got data from Apify. Keys: {list(item.keys())}")
 
             metadata = self._normalize_tiktok_metadata(item, url)
             return metadata
 
         except Exception as e:
-            raise Exception(f"❌ Failed to extract TikTok metadata: {str(e)}")
+            raise Exception(f"Failed to extract TikTok metadata: {str(e)}")
 
     def _normalize_tiktok_metadata(self, raw_data: Dict, url: str) -> Dict[str, Any]:
         """Normalize Apify's TikTok data to our standard format"""
@@ -215,7 +215,7 @@ class TikTokAnalyzer(BaseAnalyzer):
             output_template = str(self.temp_dir / f"{filename}.%(ext)s")
 
             # 3. Download with yt-dlp
-            print(f"⬇️  Downloading with yt-dlp: {metadata.get('title', 'Unknown')[:50]}...")
+            print(f"Downloading with yt-dlp: {metadata.get('title', 'Unknown')[:50]}...")
 
             cmd = [
                 'yt-dlp',
@@ -253,7 +253,7 @@ class TikTokAnalyzer(BaseAnalyzer):
             self.downloaded_files.append(video_path)
             self.video_entries.append((video_path, None, metadata))
 
-            print(f"✅ Downloaded: {video_path.name} ({file_size_mb:.1f} MB)")
+            print(f"Downloaded: {video_path.name} ({file_size_mb:.1f} MB)")
             return video_path
 
         except FileNotFoundError:
@@ -261,7 +261,7 @@ class TikTokAnalyzer(BaseAnalyzer):
         except subprocess.TimeoutExpired:
             raise Exception("Download timed out after 120 seconds")
         except Exception as e:
-            raise Exception(f"❌ Failed to download TikTok video: {str(e)}")
+            raise Exception(f"Failed to download TikTok video: {str(e)}")
 
     def process_video(self, url: str) -> Tuple[Path, io.BytesIO, Dict[str, Any]]:
         """
@@ -309,7 +309,7 @@ if __name__ == "__main__":
     api_key = os.getenv("APIFY_API_KEY")
 
     if not api_key:
-        print("❌ Set APIFY_API_KEY in .env file")
+        print("Set APIFY_API_KEY in .env file")
         exit(1)
 
     test_url = "https://www.tiktok.com/@tiktok/video/7106594312292453675"
@@ -335,6 +335,6 @@ if __name__ == "__main__":
         audio = analyzer.extract_audio_to_bytesio(video_path)
         print(f"   Audio size: {len(audio.getvalue()) / 1024:.1f} KB")
 
-        print("\n✅ All tests passed!")
+        print("\nAll tests passed!")
 
 

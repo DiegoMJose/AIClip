@@ -5,7 +5,7 @@ WHERE THIS SITS (senses vs judgment vs hands):
     OpenCV / librosa  -> cheap senses (base_analyzer)   — low-level stats, always on
     Whisper           -> rich audio sense (transcriber)  — words, gated
     THIS FILE         -> rich VISUAL senses               — faces / pose / text, gated
-    deeplearning nets -> judgment
+    networks         -> judgment
     clipper           -> hands
 
 Each rich sensor mirrors transcriber.py: a heavy model loaded LAZILY (once),
@@ -462,5 +462,5 @@ class VisualCoordinator:
         try:
             return sensor.analyze_frames(frames)
         except Exception as e:
-            print(f"   ⚠️  visual sensor '{name}' failed (skipped): {e}")
+            print(f"   Warning: visual sensor '{name}' failed (skipped): {e}")
             return {}

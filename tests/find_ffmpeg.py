@@ -4,7 +4,7 @@ import sys
 
 
 def check_ffmpeg():
-    print("🔍 Searching for FFmpeg...")
+    print("Searching for FFmpeg...")
 
     # Common locations on macOS
     locations = [
@@ -20,7 +20,7 @@ def check_ffmpeg():
     found = False
     for loc in locations:
         if os.path.exists(loc):
-            print(f"✅ Found at: {loc}")
+            print(f"Found at: {loc}")
             found = True
 
             # Test it
@@ -33,7 +33,7 @@ def check_ffmpeg():
                     print(f"   Version: {version}")
 
                     # Offer to add to PATH
-                    print(f"\n💡 To add to PATH, run:")
+                    print(f"\nTo add to PATH, run:")
                     print(f'   echo \'export PATH="{os.path.dirname(loc)}:$PATH"\' >> ~/.zshrc')
                     print(f'   source ~/.zshrc')
                     return loc
@@ -41,10 +41,10 @@ def check_ffmpeg():
                 print(f"   Error testing: {e}")
 
     if not found:
-        print("❌ FFmpeg not found in common locations")
+        print("FFmpeg not found in common locations")
 
         # Search more broadly
-        print("\n🔍 Searching entire Homebrew directory...")
+        print("\nSearching entire Homebrew directory...")
         try:
             result = subprocess.run(['find', '/opt/homebrew', '-name', 'ffmpeg', '-type', 'f'],
                                     capture_output=True, text=True)
@@ -54,11 +54,11 @@ def check_ffmpeg():
                     print(f"  • {line}")
             else:
                 print("None found in /opt/homebrew")
-        except:
-            pass
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"Search failed: {e}")
 
         # Install with a different method
-        print("\n🚀 Quick install options:")
+        print("\nQuick install options:")
         print("1. Try: brew install --force-bottle ffmpeg")
         print(
             "2. Or: curl -L https://evermeet.cx/ffmpeg/ffmpeg-7.0.1.zip -o ffmpeg.zip && unzip ffmpeg.zip && sudo mv ffmpeg /usr/local/bin/")

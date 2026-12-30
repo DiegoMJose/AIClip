@@ -67,10 +67,7 @@ class BaseAnalyzer:
                 video_bytes = video_entry[1] if len(video_entry) > 1 else None
                 # If it exists you release it
                 if video_bytes is not None:
-                    try:
-                        video_bytes.close()
-                    except Exception:
-                        pass
+                    video_bytes.close()
         # Clear the list to help garbage collector
         self.video_entries.clear()
         # ---------------------------
@@ -78,10 +75,9 @@ class BaseAnalyzer:
         if hasattr(self, 'downloaded_files'):   # Using a Python built function
             for file_path in self.downloaded_files:
                 try:
-                    if file_path.exists():
-                        file_path.unlink()  # Delete file
-                except Exception:
-                    pass
+                    file_path.unlink(missing_ok=True)  # Delete file
+                except OSError as e:
+                    print(f"Could not delete {file_path}: {e}")
         # Clear entire folder
         self.downloaded_files.clear()
         # ---------------------------
@@ -93,8 +89,8 @@ class BaseAnalyzer:
                 shutil.rmtree(self.temp_dir)   # recursively deletes everything
                 print(f"Wiped out temporary directory: {self.temp_dir}")
 
-            except Exception as e:
-                pass
+            except OSError as e:
+                print(f"Could not delete {self.temp_dir}: {e}")
 
     def cleanup(self, keep_videos: bool = False):
         # If keep videos are false, it will unlink videos, requires user implement to use
@@ -106,21 +102,18 @@ class BaseAnalyzer:
                         video_path.unlink()
                         print(f" Removed video: {video_path.name}")
                 except Exception as e:
-                    print(f"⚠️  Failed to remove {video_path}: {e}")
+                    print(f"Warning: Failed to remove {video_path}: {e}")
             # Close and Clear BytesIO Object
             for video_entry in self.video_entries:
                 audio_bytesio = video_entry[1] if len(video_entry) > 1 else None
                 if audio_bytesio is not None:
-                    try:
-                        audio_bytesio.close()
-                    except Exception:
-                        pass
+                    audio_bytesio.close()
 
             # Clear entries after unlinking
             self.video_entries.clear()
             self.downloaded_files.clear()
 
-            print("✅ Cleanup completed")
+            print("Cleanup completed")
 
     def extract_audio_to_bytesio(self, video_path: Path, audio_format: str = "wav") -> io.BytesIO:
         try:
@@ -296,7 +289,7 @@ class BaseAnalyzer:
             "motion_analysis": self.calculate_motion_stats(flow_magnitudes) if flow_magnitudes else {},
         }
 
-        print(f"✅ OpenCV analysis complete: {frame_count} frames analyzed")
+        print(f"OpenCV analysis complete: {frame_count} frames analyzed")
         return results
 
     def analyze_video_timeline(
@@ -410,7 +403,7 @@ class BaseAnalyzer:
 
         cap.release()
 
-        print(f"✅ Timeline built: {len(timeline)} samples over {duration:.1f}s")
+        print(f"Timeline built: {len(timeline)} samples over {duration:.1f}s")
 
         return {
             "video_info": {
@@ -606,7 +599,7 @@ class BaseAnalyzer:
 
         Shared by analyze_audio_librosa (whole track) and the per-window audio
         path (a time-sliced segment of the same waveform). Returns the standard
-        nested dict whose keys match what deeplearning.FeatureExtractor reads,
+        nested dict whose keys match what features.FeatureExtractor reads,
         so windows and whole-videos produce identically-shaped audio features.
         """
         if original_sr is None:
@@ -752,7 +745,7 @@ class BaseAnalyzer:
             and runs the existing calculate_* aggregators -> video_analysis dict
           - slices the AUDIO waveform to the same time range and runs
             _analyze_audio_array -> audio_analysis dict
-        Both dicts use the exact keys deeplearning.FeatureExtractor expects, so a
+        Both dicts use the exact keys features.FeatureExtractor expects, so a
         window is scored identically to a whole video.
 
         The video is NOT re-decoded here -- it was already decoded once into the
@@ -773,7 +766,7 @@ class BaseAnalyzer:
             duration = float(timeline[-1]["timestamp"])
 
         if not timeline or duration <= 0:
-            print("⚠️  build_windows: empty timeline, nothing to window")
+            print("Warning: build_windows: empty timeline, nothing to window")
             return []
 
         # Load the audio waveform ONCE; slice it per window below.
@@ -838,7 +831,7 @@ class BaseAnalyzer:
 
             start += hop_seconds
 
-        print(f"✅ Built {len(windows)} windows "
+        print(f"Built {len(windows)} windows "
               f"({window_seconds:.0f}s every {hop_seconds:.0f}s) over {duration:.1f}s")
         return windows
 
@@ -977,20 +970,11 @@ class BaseAnalyzer:
 
         return float(0.6 * variance_score + 0.4 * zcr_score)
 
-    def analyze_audio_for_video(self, index: int = -1, sr: int = 22050) -> Dict [str, Any]:
-        if not self.video_entries:
-            raise IndexError("No videos processed")
-
-        video_path, audio_bytesio, metadata = self.video_entries[index]
-        print(f"🔊 Analyzing audio for: {video_path.name}")
-
-        return self.analyze_audio_librosa(audio_bytesio, sr)
-
     def analyze_all_audio(self, sr: int = 22050) -> List[Dict[str, Any]]:
         results = []
 
         for i, (video_path, audio_bytesio, metadata) in enumerate(self.video_entries):
-            print(f"\n🔊 Analyzing audio {i + 1}/{len(self.video_entries)}: {video_path.name}")
+            print(f"\nAnalyzing audio {i + 1}/{len(self.video_entries)}: {video_path.name}")
 
             try:
                 audio_analysis = self.analyze_audio_librosa(audio_bytesio, sr)
@@ -1013,7 +997,7 @@ class BaseAnalyzer:
                 results.append(combined)
 
             except Exception as e:
-                print(f"❌ Failed to analyze audio for {video_path.name}: {e}")
+                print(f"Failed to analyze audio for {video_path.name}: {e}")
                 results.append({
                     'video': str(video_path),
                     'error': str(e),

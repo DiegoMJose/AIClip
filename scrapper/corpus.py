@@ -53,8 +53,8 @@ def catalog_creator(handle, db, twitch, apify_key=None, clip_days=400):
             s["tiktok_err"] = str(e)
     try:
         refresh_missing_views(db, platform="youtube", limit=200)   # real view labels (metadata only)
-    except Exception:
-        pass
+    except Exception as e:
+        s["youtube_views_err"] = str(e)
     return s
 
 

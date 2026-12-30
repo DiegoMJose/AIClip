@@ -59,5 +59,5 @@ if __name__ == "__main__":
     }
 
     captions = generator.generate_viral_caption(sample_metadata)
-    print("🤖 AI Generated Captions:")
+    print("AI Generated Captions:")
     print(captions["ai_response"])

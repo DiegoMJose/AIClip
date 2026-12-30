@@ -124,7 +124,9 @@ result = analyzer.analyze_video("VIDEO_URL")
 | `scrapper/miner.py` | Turns confirmed matches into training rows |
 | `src/analyzer.py` | Runs the clip suggestion pipeline |
 | `src/base_analyzer.py` | Motion and sound measurements |
-| `src/deeplearning.py` | Features, ranking model and training |
+| `src/fingerprint.py` | The numbers the ranker sees, and the training label |
+| `src/suggestions.py` | Filters, scores and de-duplicates candidate moments |
+| `src/ranker.py` | Ranking model and its training loop |
 | `src/database_models.py` | Database schema (20 tables) |
 
 Built by Diego Jose with AI coding assistance.

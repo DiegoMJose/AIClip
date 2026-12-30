@@ -89,20 +89,20 @@ class TikTokAnalyzerTester:
             print('=' * 50)
             try:
                 if test_name == "Test 8: TikTok vs YouTube Comparison" and not YOUTUBE_AVAILABLE:
-                    print("⚠️  Skipping: YouTube analyzer not available")
+                    print("Warning: Skipping: YouTube analyzer not available")
                     self.test_results["skipped"] += 1
                     continue
 
                 test_func()
                 self.test_results["passed"] += 1
-                print(f"✓ {test_name} PASSED")
+                print(f"{test_name} PASSED")
             except AssertionError as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} FAILED: {e}")
+                print(f"{test_name} FAILED: {e}")
                 self.test_results["errors"].append(f"{test_name}: {e}")
             except Exception as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} ERROR: {e}")
+                print(f"{test_name} ERROR: {e}")
                 self.test_results["errors"].append(f"{test_name}: {str(e)[:100]}")
             time.sleep(2)  # Rate limiting for API calls
 
@@ -125,7 +125,7 @@ class TikTokAnalyzerTester:
             analyzer2.cleanup()
 
         analyzer.cleanup()
-        print("✓ Initialization test passed")
+        print("Initialization test passed")
 
     def test_api_key_validation(self):
         """Test API key validation"""
@@ -138,16 +138,16 @@ class TikTokAnalyzerTester:
             analyzer.extract_metadata(self.test_tiktok_urls[0])
             assert False, "Should fail with invalid API key"
         except Exception as e:
-            print(f"✓ Invalid key rejected: {type(e).__name__}")
+            print(f"Invalid key rejected: {type(e).__name__}")
 
         # Test with empty key
         try:
             TikTokAnalyzer(APIFY_API_KEY="")
             assert False, "Should reject empty API key"
         except ValueError as e:
-            print(f"✓ Empty key rejected: {e}")
+            print(f"Empty key rejected: {e}")
 
-        print("✓ API key validation passed")
+        print("API key validation passed")
 
     def test_metadata_extraction(self):
         """Test TikTok metadata extraction"""
@@ -159,7 +159,7 @@ class TikTokAnalyzerTester:
             url = self.test_tiktok_urls[0]
             metadata = analyzer.extract_metadata(url)
         except Exception as e:
-            print(f"⚠️  Primary test URL failed: {e}")
+            print(f"Warning: Primary test URL failed: {e}")
             print("Trying backup URL...")
             url = self.test_backup_url
             metadata = analyzer.extract_metadata(url)
@@ -188,7 +188,7 @@ class TikTokAnalyzerTester:
         for field in tiktok_specific_fields:
             assert field in metadata, f"Missing TikTok-specific field: {field}"
 
-        print(f"✓ Extracted TikTok metadata: {metadata['title'][:50]}...")
+        print(f"Extracted TikTok metadata: {metadata['title'][:50]}...")
         print(f"  Views: {metadata.get('view_count', 'N/A')}")
         print(f"  Likes: {metadata.get('like_count', 'N/A')}")
         print(f"  Music: {metadata.get('music', 'N/A')}")
@@ -196,7 +196,7 @@ class TikTokAnalyzerTester:
         # Save sample metadata for inspection
         with open("tiktok_metadata_sample.json", "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2, ensure_ascii=False, default=str)
-        print("✓ Sample metadata saved to tiktok_metadata_sample.json")
+        print("Sample metadata saved to tiktok_metadata_sample.json")
 
         analyzer.cleanup()
 
@@ -210,14 +210,14 @@ class TikTokAnalyzerTester:
             url = self.test_tiktok_urls[0]
             metadata = analyzer.extract_metadata(url)
         except Exception as e:
-            print(f"⚠️  Primary URL failed: {e}")
+            print(f"Warning: Primary URL failed: {e}")
             url = self.test_backup_url
             metadata = analyzer.extract_metadata(url)
 
         # Check if video_url exists in metadata
         video_url = metadata.get('video_url')
         if not video_url:
-            print("⚠️  No video_url in metadata, skipping download test")
+            print("Warning: No video_url in metadata, skipping download test")
             self.test_results["skipped"] += 1
             return
 
@@ -231,7 +231,7 @@ class TikTokAnalyzerTester:
         assert video_path.stat().st_size > 0, "Video file should not be empty"
 
         file_size_mb = video_path.stat().st_size / (1024 * 1024)
-        print(f"✓ Video downloaded: {video_path.name} ({file_size_mb:.1f} MB)")
+        print(f"Video downloaded: {video_path.name} ({file_size_mb:.1f} MB)")
 
         # Check if it's a valid video file
         try:
@@ -243,9 +243,9 @@ class TikTokAnalyzerTester:
                 cap.release()
                 print(f"  Video info: {frame_count} frames, {fps:.1f} FPS")
             else:
-                print("⚠️  Could not open video with OpenCV (might be codec issue)")
+                print("Warning: Could not open video with OpenCV (might be codec issue)")
         except ImportError:
-            print("⚠️  OpenCV not available for video validation")
+            print("Warning: OpenCV not available for video validation")
 
         analyzer.cleanup()
 
@@ -254,7 +254,7 @@ class TikTokAnalyzerTester:
         print("Testing audio extraction...")
 
         if not hasattr(TikTokAnalyzer, 'extract_audio_to_bytesio'):
-            print("⚠️  TikTokAnalyzer doesn't have extract_audio_to_bytesio method")
+            print("Warning: TikTokAnalyzer doesn't have extract_audio_to_bytesio method")
             self.test_results["skipped"] += 1
             return
 
@@ -279,7 +279,7 @@ class TikTokAnalyzerTester:
         # Check WAV header
         assert audio_data[:4] == b'RIFF', "WAV file should have RIFF header"
 
-        print(f"✓ Extracted audio: {len(audio_data) / 1024:.1f} KB")
+        print(f"Extracted audio: {len(audio_data) / 1024:.1f} KB")
 
         analyzer.cleanup()
 
@@ -303,12 +303,12 @@ class TikTokAnalyzerTester:
             assert audio_bytesio is not None, "Audio should be extracted"
             assert 'video_path' in metadata, "Metadata should include video_path"
 
-            print(f"✓ Full processing completed: {metadata['title'][:50]}...")
+            print(f"Full processing completed: {metadata['title'][:50]}...")
         else:
-            print("⚠️  process_video method not available, testing individual steps...")
+            print("Warning: process_video method not available, testing individual steps...")
             metadata = analyzer.extract_metadata(url)
             video_path = analyzer.download_video(url)
-            print(f"✓ Individual steps completed")
+            print(f"Individual steps completed")
 
         analyzer.cleanup()
 
@@ -327,25 +327,25 @@ class TikTokAnalyzerTester:
         for invalid_url in invalid_urls:
             try:
                 metadata = analyzer.extract_metadata(invalid_url)
-                print(f"⚠️  Unexpected success with invalid URL: {invalid_url}")
+                print(f"Warning: Unexpected success with invalid URL: {invalid_url}")
             except Exception as e:
-                print(f"✓ Correctly handled invalid URL: {type(e).__name__}")
+                print(f"Correctly handled invalid URL: {type(e).__name__}")
 
         # Test download with no video URL
         try:
             # Create dummy metadata without video_url
             dummy_metadata = {'title': 'Test', 'video_id': '123'}
             # This would require mocking, skip for now
-            print("✓ Skipping download error test (requires mocking)")
+            print("Skipping download error test (requires mocking)")
         except Exception as e:
-            print(f"✓ Error handling in download: {type(e).__name__}")
+            print(f"Error handling in download: {type(e).__name__}")
 
         analyzer.cleanup()
 
     def test_platform_comparison(self):
         """Compare TikTok and YouTube metadata structures"""
         if not YOUTUBE_AVAILABLE:
-            print("⚠️  Skipping: YouTube analyzer not available")
+            print("Warning: Skipping: YouTube analyzer not available")
             self.test_results["skipped"] += 1
             return
 
@@ -400,10 +400,10 @@ class TikTokAnalyzerTester:
             with open("platform_comparison.json", "w", encoding="utf-8") as f:
                 json.dump(comparison, f, indent=2, ensure_ascii=False, default=str)
 
-            print("✓ Comparison saved to platform_comparison.json")
+            print("Comparison saved to platform_comparison.json")
 
         except Exception as e:
-            print(f"⚠️  Comparison test error: {e}")
+            print(f"Warning: Comparison test error: {e}")
             self.test_results["errors"].append(f"Platform comparison: {e}")
         finally:
             tiktok_analyzer.cleanup()
@@ -434,10 +434,10 @@ class TikTokAnalyzerTester:
             assert len(analyzer.video_entries) == 0, "Video entries should be cleared"
             assert len(analyzer.downloaded_files) == 0, "Downloaded files list should be cleared"
 
-            print("✓ Resource management passed")
+            print("Resource management passed")
 
         except Exception as e:
-            print(f"⚠️  Resource test warning: {e}")
+            print(f"Warning: Resource test warning: {e}")
             # Still try to cleanup
             analyzer.cleanup()
 
@@ -472,7 +472,7 @@ class TikTokAnalyzerTester:
             if value is not None:
                 assert isinstance(value, (int, float)), f"{field} should be numeric, got {type(value)}"
 
-        print("✓ Data normalization passed")
+        print("Data normalization passed")
         analyzer.cleanup()
 
     def print_summary(self):
@@ -491,11 +491,11 @@ class TikTokAnalyzerTester:
 
         print("\n" + "=" * 60)
         if self.test_results['failed'] == 0 and self.test_results['skipped'] == 0:
-            print("✅ ALL TESTS PASSED!")
+            print("ALL TESTS PASSED!")
         elif self.test_results['failed'] == 0:
-            print(f"✅ {self.test_results['passed']} TESTS PASSED, {self.test_results['skipped']} SKIPPED")
+            print(f"{self.test_results['passed']} TESTS PASSED, {self.test_results['skipped']} SKIPPED")
         else:
-            print(f"❌ {self.test_results['failed']} TESTS FAILED")
+            print(f"{self.test_results['failed']} TESTS FAILED")
         print("=" * 60)
 
         # Save results to file
@@ -510,7 +510,7 @@ def quick_smoke_test(api_key: str, url: Optional[str] = None):
     print("Running TikTok quick smoke test...")
 
     if not TIKTOK_AVAILABLE:
-        print("❌ TikTokAnalyzer not available")
+        print("TikTokAnalyzer not available")
         return
 
     if url is None:
@@ -522,25 +522,25 @@ def quick_smoke_test(api_key: str, url: Optional[str] = None):
         # Test metadata extraction
         print("1. Testing metadata extraction...")
         metadata = analyzer.extract_metadata(url)
-        print(f"✓ Metadata: {metadata.get('title', 'Unknown')[:50]}...")
+        print(f"Metadata: {metadata.get('title', 'Unknown')[:50]}...")
         print(f"  Views: {metadata.get('view_count', 'N/A')}")
         print(f"  Likes: {metadata.get('like_count', 'N/A')}")
 
         # Test video download
         print("\n2. Testing video download...")
         video_path = analyzer.download_video(url)
-        print(f"✓ Video: {video_path.name} ({(video_path.stat().st_size / (1024 * 1024)):.1f} MB)")
+        print(f"Video: {video_path.name} ({(video_path.stat().st_size / (1024 * 1024)):.1f} MB)")
 
         # Test audio extraction if available
         if hasattr(analyzer, 'extract_audio_to_bytesio'):
             print("\n3. Testing audio extraction...")
             audio_bytesio = analyzer.extract_audio_to_bytesio(video_path)
-            print(f"✓ Audio: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
+            print(f"Audio: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
 
-        print("\n✅ TikTok smoke test passed!")
+        print("\nTikTok smoke test passed!")
 
     except Exception as e:
-        print(f"❌ Smoke test failed: {e}")
+        print(f"Smoke test failed: {e}")
         import traceback
         traceback.print_exc()
     finally:
@@ -556,7 +556,7 @@ if __name__ == "__main__":
         args = parser.parse_args()
 
         if not TIKTOK_AVAILABLE:
-            print("❌ TikTokAnalyzer not found. Make sure tiktok_analyzer.py is in your path.")
+            print("TikTokAnalyzer not found. Make sure tiktok_analyzer.py is in your path.")
             sys.exit(1)
 
         # ====== FIX: Get API key from multiple sources ======
@@ -565,12 +565,12 @@ if __name__ == "__main__":
 
         if args.api_key:
             api_key = args.api_key
-            print(f"🔑 Using API key from command line: {api_key[:8]}...")
+            print(f"Using API key from command line: {api_key[:8]}...")
         elif APIFY_KEY:  # From .env file
             api_key = APIFY_KEY
-            print(f"🔑 Using API key from .env file: {api_key[:8]}...")
+            print(f"Using API key from .env file: {api_key[:8]}...")
         else:
-            print("❌ No API key found!")
+            print("No API key found!")
             print("   Either:")
             print("   1. Use --api-key argument: python test_tiktCV.py --api-key YOUR_KEY")
             print("   2. Create a .env file with APIFY_API_KEY=your_key")

@@ -12,20 +12,20 @@ class APIExplorer:
 
     def test_get_request(self):
         """Testing the "GET" method from requests - method retrieves data"""
-        print("\n🔍 Testing GET request...")
+        print("\nTesting GET request...")
         # Create Object Called Response that gets data from said website
         response = requests.get(f"{self.base_url}/posts/1")
         # Receive the status code. If it's 200, you can access website
         if response.status_code == 200:
             # Turn Response into JSON data than print results
             data = response.json()
-            print(f"✅ GET Success! Title: {data['title']}")
+            print(f"GET Success! Title: {data['title']}")
         else:
-            print(f"❌ GET Failed: {response.status_code}")
+            print(f"GET Failed: {response.status_code}")
 
     def test_post_request(self):
         """Testing the "POST" method from requests - sends data"""
-        print("\n📤 Testing POST request...")
+        print("\nTesting POST request...")
         # JSON format of data
         new_post = {
             "title": "My Viral Clipper AI Project",
@@ -40,13 +40,13 @@ class APIExplorer:
             # JSON String -> Python
             data = response.json()
             # Print out if it's a success
-            print(f"✅ POST Success! Created post ID: {data['id']}")
+            print(f"POST Success! Created post ID: {data['id']}")
         else:
-            print(f"❌ POST Failed: {response.status_code}")
+            print(f"POST Failed: {response.status_code}")
 
     def explore_youtube_metadata(self):
         """Sample data from YouTube - stimulating extensive uses for data """
-        print("\n🎥 Simulating YouTube-like metadata...")
+        print("\nSimulating YouTube-like metadata...")
 
         # Fake data - feel free to mess with numbers
         sample_video_data = {
@@ -65,13 +65,13 @@ class APIExplorer:
         # Calculate engagement rate (this is what our AI will learn from)
         engagement_rate = (sample_video_data["like_count"] + sample_video_data["comment_count"]) / sample_video_data[
             "view_count"] * 100
-        print(f"\n📊 Engagement Rate: {engagement_rate: .2f}%")
+        print(f"\nEngagement Rate: {engagement_rate: .2f}%")
 
         # Calculate engagement rate
         if engagement_rate > 5:
-            print("🔥 This video has viral potential!")
+            print("This video has viral potential!")
         else:
-            print("📉 Low engagement video")
+            print("Low engagement video")
 
 
 if __name__ == "__main__":

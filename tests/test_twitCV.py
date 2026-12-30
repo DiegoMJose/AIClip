@@ -110,20 +110,20 @@ class TwitchAnalyzerTester:
             try:
                 # Skip live tests if no live channel specified
                 if "Live" in test_name and not self.test_live_channels:
-                    print("⚠️  Skipping: No live channel specified")
+                    print("Warning: Skipping: No live channel specified")
                     self.test_results["skipped"] += 1
                     continue
 
                 test_func()
                 self.test_results["passed"] += 1
-                print(f"✓ {test_name} PASSED")
+                print(f"{test_name} PASSED")
             except AssertionError as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} FAILED: {e}")
+                print(f"{test_name} FAILED: {e}")
                 self.test_results["errors"].append(f"{test_name}: {e}")
             except Exception as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} ERROR: {e}")
+                print(f"{test_name} ERROR: {e}")
                 self.test_results["errors"].append(f"{test_name}: {str(e)[:100]}")
 
             time.sleep(2)  # Rate limiting for API calls
@@ -155,7 +155,7 @@ class TwitchAnalyzerTester:
             analyzer2.cleanup()
 
         analyzer.cleanup()
-        print("✓ Initialization test passed")
+        print("Initialization test passed")
 
     def test_authentication(self):
         """Test Twitch API authentication"""
@@ -169,14 +169,14 @@ class TwitchAnalyzerTester:
             )
             assert False, "Should fail with invalid credentials"
         except Exception as e:
-            print(f"✓ Invalid credentials rejected: {type(e).__name__}")
+            print(f"Invalid credentials rejected: {type(e).__name__}")
 
         # Test with empty credentials
         try:
             TwitchAnalyzer(TWITCH_ID="", TWITCH_SECRET="")
             assert False, "Should reject empty credentials"
         except ValueError as e:
-            print(f"✓ Empty credentials rejected: {e}")
+            print(f"Empty credentials rejected: {e}")
 
         # Test valid authentication
         analyzer = TwitchAnalyzer(
@@ -184,7 +184,7 @@ class TwitchAnalyzerTester:
             TWITCH_SECRET=self.client_secret
         )
         assert analyzer.access_token is not None, "Should have access token"
-        print(f"✓ Valid authentication: Token length {len(analyzer.access_token)}")
+        print(f"Valid authentication: Token length {len(analyzer.access_token)}")
 
         analyzer.cleanup()
 
@@ -208,16 +208,16 @@ class TwitchAnalyzerTester:
                 detected_type = analyzer.detect_content_type(url)
                 assert detected_type == expected_type, \
                     f"For URL {url}, expected {expected_type}, got {detected_type}"
-                print(f"✓ Correctly detected {expected_type} for {url[:50]}...")
+                print(f"Correctly detected {expected_type} for {url[:50]}...")
             except Exception as e:
-                print(f"⚠️  URL pattern {url[:30]}... not recognized: {e}")
+                print(f"Warning: URL pattern {url[:30]}... not recognized: {e}")
 
         # Test invalid URL
         try:
             analyzer.detect_content_type("https://www.youtube.com/watch?v=test")
             assert False, "Should reject non-Twitch URL"
         except ValueError as e:
-            print(f"✓ Invalid URL rejected: {e}")
+            print(f"Invalid URL rejected: {e}")
 
         analyzer.cleanup()
 
@@ -238,16 +238,16 @@ class TwitchAnalyzerTester:
                 clip_url = test_clip
                 break
             except Exception as e:
-                print(f"⚠️  Clip failed: {e}, trying next...")
+                print(f"Warning: Clip failed: {e}, trying next...")
                 continue
 
         if not clip_url:
-            print("⚠️  All test clips failed, skipping test")
+            print("Warning: All test clips failed, skipping test")
             self.test_results["skipped"] += 1
             analyzer.cleanup()
             return
 
-        print(f"✓ Successfully processing clip: {clip_url}")
+        print(f"Successfully processing clip: {clip_url}")
 
         # Verify results structure
         assert 'metadata' in result, "Result should have metadata"
@@ -265,10 +265,10 @@ class TwitchAnalyzerTester:
         # Verify analysis - handle potential audio errors
         analysis = result.get('analysis', {})
         if 'error' in analysis:
-            print(f"⚠️  Analysis contains error (likely audio issue): {analysis['error']}")
+            print(f"Warning: Analysis contains error (likely audio issue): {analysis['error']}")
             # Even with audio error, we should have some analysis
             if 'video_analysis' in analysis:
-                print("✓ Video analysis still available despite audio error")
+                print("Video analysis still available despite audio error")
         else:
             assert 'video_analysis' in analysis, "Should have video analysis"
             assert 'audio_analysis' in analysis, "Should have audio analysis"
@@ -279,7 +279,7 @@ class TwitchAnalyzerTester:
         assert video_path.stat().st_size > 0, "Video file should not be empty"
 
         file_size_mb = video_path.stat().st_size / (1024 * 1024)
-        print(f"✓ Clip processed: {metadata.get('title', 'Unknown')[:50]}...")
+        print(f"Clip processed: {metadata.get('title', 'Unknown')[:50]}...")
         print(f"  Duration: {metadata.get('duration', 0):.1f}s")
         print(f"  Views: {metadata.get('view_count', 'N/A')}")
         print(f"  File size: {file_size_mb:.1f} MB")
@@ -287,7 +287,7 @@ class TwitchAnalyzerTester:
         # Save sample result
         with open("twitch_clip_sample.json", "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, ensure_ascii=False, default=str)
-        print("✓ Sample clip result saved to twitch_clip_sample.json")
+        print("Sample clip result saved to twitch_clip_sample.json")
 
         analyzer.cleanup()
 
@@ -309,18 +309,18 @@ class TwitchAnalyzerTester:
                 vod_url = test_vod
                 break
             except Exception as e:
-                print(f"⚠️  VOD failed: {e}, trying next...")
+                print(f"Warning: VOD failed: {e}, trying next...")
                 continue
 
         if not vod_url:
-            print("⚠️  All test VODs failed, trying alternative VOD...")
+            print("Warning: All test VODs failed, trying alternative VOD...")
             # Try one more with a different pattern
             try:
                 test_vod = "https://www.twitch.tv/videos/2096997611"
                 metadata = analyzer.extract_metadata(test_vod)
                 vod_url = test_vod
             except Exception as e:
-                print(f"⚠️  Alternative VOD also failed: {e}")
+                print(f"Warning: Alternative VOD also failed: {e}")
                 self.test_results["skipped"] += 1
                 analyzer.cleanup()
                 return
@@ -360,7 +360,7 @@ class TwitchAnalyzerTester:
         for field in twitch_specific_fields:
             assert field in metadata, f"Missing Twitch-specific field: {field}"
 
-        print(f"✓ Extracted VOD metadata: {metadata['title'][:50]}...")
+        print(f"Extracted VOD metadata: {metadata['title'][:50]}...")
         print(f"  Duration: {metadata['duration'] / 3600:.1f}h")
         print(f"  Views: {metadata.get('view_count', 'N/A')}")
         print(f"  Streamer: {metadata.get('uploader', 'N/A')}")
@@ -369,7 +369,7 @@ class TwitchAnalyzerTester:
         # Save sample metadata
         with open("twitch_vod_metadata_sample.json", "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2, ensure_ascii=False, default=str)
-        print("✓ Sample VOD metadata saved to twitch_vod_metadata_sample.json")
+        print("Sample VOD metadata saved to twitch_vod_metadata_sample.json")
 
         analyzer.cleanup()
 
@@ -383,7 +383,7 @@ class TwitchAnalyzerTester:
 
         vod_url = "https://www.twitch.tv/videos/2656337681"
 
-        print(f"✓ Processing VOD: {vod_url}")
+        print(f"Processing VOD: {vod_url}")
 
         # Process a very short segment (2 minutes total, 1-minute segments)
         try:
@@ -413,26 +413,26 @@ class TwitchAnalyzerTester:
             # Check analysis
             if first_segment.analysis:
                 if 'video_analysis' in first_segment.analysis:
-                    print("✓ Video analysis present")
+                    print("Video analysis present")
                 if 'audio_analysis' in first_segment.analysis:
-                    print("✓ Audio analysis present")
+                    print("Audio analysis present")
                 elif 'error' in first_segment.analysis:
-                    print(f"⚠️  Analysis error (likely audio): {first_segment.analysis['error']}")
+                    print(f"Warning: Analysis error (likely audio): {first_segment.analysis['error']}")
 
-            print(f"✓ VOD pipeline completed: {vod.segments_count} segments")
+            print(f"VOD pipeline completed: {vod.segments_count} segments")
             print(f"  Total analyzed: {vod.get_total_analyzed_duration():.1f}s")
 
             # Save VOD info
             vod_dict = vod.to_dict()
             with open("twitch_vod_pipeline_sample.json", "w", encoding="utf-8") as f:
                 json.dump(vod_dict, f, indent=2, ensure_ascii=False, default=str)
-            print("✓ VOD pipeline result saved to twitch_vod_pipeline_sample.json")
+            print("VOD pipeline result saved to twitch_vod_pipeline_sample.json")
 
         except Exception as e:
-            print(f"⚠️  VOD pipeline error: {e}")
+            print(f"Warning: VOD pipeline error: {e}")
             print("This might be due to download restrictions or the VOD not being downloadable")
             # Don't raise, just note the issue
-            print("⚠️  VOD pipeline test partially passed (metadata works, download may be restricted)")
+            print("Warning: VOD pipeline test partially passed (metadata works, download may be restricted)")
 
         analyzer.cleanup()
 
@@ -450,7 +450,7 @@ class TwitchAnalyzerTester:
             stream_info = analyzer.is_channel_live(channel)
 
             if stream_info:
-                print(f"✓ {channel} is LIVE!")
+                print(f"{channel} is LIVE!")
                 print(f"  Title: {stream_info.get('title', 'N/A')}")
                 print(f"  Viewers: {stream_info.get('viewer_count', 0):,}")
                 print(f"  Game: {stream_info.get('game_name', 'N/A')}")
@@ -473,11 +473,11 @@ class TwitchAnalyzerTester:
                 max_wait_minutes=0.083  # 5 seconds
             )
             if stream_info:
-                print(f"✓ Stream started: {stream_info.get('title', 'N/A')}")
+                print(f"Stream started: {stream_info.get('title', 'N/A')}")
             else:
-                print("✓ Timeout worked as expected (stream didn't start in 5s)")
+                print("Timeout worked as expected (stream didn't start in 5s)")
         except Exception as e:
-            print(f"⚠️  Wait function error: {e}")
+            print(f"Warning: Wait function error: {e}")
 
         analyzer.cleanup()
 
@@ -499,7 +499,7 @@ class TwitchAnalyzerTester:
                 detect_ads=True
             )
 
-            print(f"✓ Live monitoring completed for {channel}")
+            print(f"Live monitoring completed for {channel}")
             print(f"  Segments recorded: {vod.segments_count}")
 
             # Save results
@@ -507,11 +507,11 @@ class TwitchAnalyzerTester:
                 vod_dict = vod.to_dict()
                 with open(f"twitch_live_{channel}_sample.json", "w", encoding="utf-8") as f:
                     json.dump(vod_dict, f, indent=2, ensure_ascii=False, default=str)
-                print(f"✓ Live results saved to twitch_live_{channel}_sample.json")
+                print(f"Live results saved to twitch_live_{channel}_sample.json")
 
             return vod
         except Exception as e:
-            print(f"✗ Live monitoring error: {e}")
+            print(f"Live monitoring error: {e}")
             return None
         finally:
             if self.live_analyzer:
@@ -520,7 +520,7 @@ class TwitchAnalyzerTester:
     def test_live_stream_with_stop(self):
         """Test live stream monitoring with manual stop"""
         if not self.test_live_channels:
-            print("⚠️  No live channel specified, skipping test")
+            print("Warning: No live channel specified, skipping test")
             self.test_results["skipped"] += 1
             return
 
@@ -538,7 +538,7 @@ class TwitchAnalyzerTester:
         # Check if channel is live
         stream_info = analyzer.is_channel_live(channel)
         if not stream_info:
-            print(f"⚠️  {channel} is not live, starting anyway to test recording pipeline...")
+            print(f"Warning: {channel} is not live, starting anyway to test recording pipeline...")
 
         print(f"\nStarting live monitor for {channel}")
         print("Will record for up to 2 minutes...")
@@ -550,7 +550,7 @@ class TwitchAnalyzerTester:
         original_sigint = signal.getsignal(signal.SIGINT)
 
         def sigint_handler(signum, frame):
-            print("\n\n⏹️  Ctrl+C detected! Stopping live monitoring...")
+            print("\n\nCtrl+C detected! Stopping live monitoring...")
             analyzer.stop_event.set()
             analyzer.stop_recording()
 
@@ -572,7 +572,7 @@ class TwitchAnalyzerTester:
 
             # Verify we got some data
             assert isinstance(vod, SegmentedVOD), "Should return SegmentedVOD"
-            print(f"\n✓ Live monitoring completed")
+            print(f"\nLive monitoring completed")
             print(f"  Segments recorded: {vod.segments_count}")
             print(f"  Total duration: {vod.get_total_analyzed_duration():.1f}s")
 
@@ -582,19 +582,19 @@ class TwitchAnalyzerTester:
                 for i, segment in enumerate(segments[:3]):  # Show first 3 segments
                     print(f"  Segment {i}: {segment.start_time}s-{segment.start_time + segment.duration}s")
                     if segment.analysis:
-                        print(f"    Video analyzed: {'✓' if 'video_analysis' in segment.analysis else '✗'}")
-                        print(f"    Audio analyzed: {'✓' if 'audio_analysis' in segment.analysis else '✗'}")
+                        print(f"    Video analyzed: {'video_analysis' in segment.analysis}")
+                        print(f"    Audio analyzed: {'audio_analysis' in segment.analysis}")
 
                 # Save results
                 vod_dict = vod.to_dict()
                 with open(f"twitch_live_stopped_{channel}.json", "w", encoding="utf-8") as f:
                     json.dump(vod_dict, f, indent=2, ensure_ascii=False, default=str)
-                print(f"\n✓ Live monitoring results saved to twitch_live_stopped_{channel}.json")
+                print(f"\nLive monitoring results saved to twitch_live_stopped_{channel}.json")
 
                 # Generate summary
                 summary = analyzer.generate_vod_summary(vod)
                 if summary:
-                    print("\n📊 Live Monitoring Summary:")
+                    print("\nLive Monitoring Summary:")
                     print(f"  Total segments: {vod.segments_count}")
                     print(f"  Analyzed duration: {summary.get('vod_info', {}).get('total_analyzed_duration', 0):.1f}s")
 
@@ -605,7 +605,7 @@ class TwitchAnalyzerTester:
             return vod
 
         except Exception as e:
-            print(f"\n✗ Live monitoring failed: {e}")
+            print(f"\nLive monitoring failed: {e}")
             # Restore signal handler
             signal.signal(signal.SIGINT, original_sigint)
             raise
@@ -631,17 +631,17 @@ class TwitchAnalyzerTester:
         for invalid_url in invalid_urls:
             try:
                 metadata = analyzer.extract_metadata(invalid_url)
-                print(f"⚠️  Unexpected success with invalid URL: {invalid_url}")
+                print(f"Warning: Unexpected success with invalid URL: {invalid_url}")
             except Exception as e:
-                print(f"✓ Correctly handled invalid URL: {type(e).__name__}")
+                print(f"Correctly handled invalid URL: {type(e).__name__}")
 
         # Test invalid channel for live detection
         try:
             stream_info = analyzer.is_channel_live("nonexistentchannel12345")
             assert stream_info is None, "Should return None for non-existent channel"
-            print("✓ Correctly handled non-existent channel")
+            print("Correctly handled non-existent channel")
         except Exception as e:
-            print(f"✓ Error for non-existent channel: {type(e).__name__}")
+            print(f"Error for non-existent channel: {type(e).__name__}")
 
         analyzer.cleanup()
 
@@ -658,9 +658,9 @@ class TwitchAnalyzerTester:
         # Test context manager
         with TwitchAnalyzer(TWITCH_ID=self.client_id, TWITCH_SECRET=self.client_secret) as ctx_analyzer:
             assert ctx_analyzer.temp_dir.exists(), "Temp dir should exist"
-            print("✓ Context manager created analyzer successfully")
+            print("Context manager created analyzer successfully")
 
-        print("✓ Context manager cleanup test passed")
+        print("Context manager cleanup test passed")
 
         # Test manual cleanup
         analyzer2 = TwitchAnalyzer(
@@ -669,7 +669,7 @@ class TwitchAnalyzerTester:
         )
         analyzer2.cleanup()
 
-        print("✓ Manual cleanup test passed")
+        print("Manual cleanup test passed")
 
     def test_data_structures(self):
         """Test data structures (VideoSegment, SegmentedVOD)"""
@@ -758,7 +758,7 @@ class TwitchAnalyzerTester:
             assert 'segments' in vod_dict, "Dict should have segments"
             assert len(vod_dict['segments']) == 2, "Should have 2 segments in dict"
 
-            print("✓ All data structure tests passed")
+            print("All data structure tests passed")
 
         finally:
             # Clean up temporary file
@@ -783,11 +783,11 @@ class TwitchAnalyzerTester:
 
         print("\n" + "=" * 60)
         if self.test_results['failed'] == 0 and self.test_results['skipped'] == 0:
-            print("✅ ALL TESTS PASSED!")
+            print("ALL TESTS PASSED!")
         elif self.test_results['failed'] == 0:
-            print(f"✅ {self.test_results['passed']} TESTS PASSED, {self.test_results['skipped']} SKIPPED")
+            print(f"{self.test_results['passed']} TESTS PASSED, {self.test_results['skipped']} SKIPPED")
         else:
-            print(f"❌ {self.test_results['failed']} TESTS FAILED")
+            print(f"{self.test_results['failed']} TESTS FAILED")
         print("=" * 60)
 
         # Save results to file
@@ -802,11 +802,11 @@ def quick_smoke_test(clip_url=None, vod_url=None, live_channel=None):
     print("Running Twitch quick smoke test...")
 
     if not TWITCH_AVAILABLE:
-        print("❌ TwitchAnalyzer not available")
+        print("TwitchAnalyzer not available")
         return
 
     if not TWITCH_ID or not TWITCH_SECRET:
-        print("❌ Twitch credentials not found in .env file")
+        print("Twitch credentials not found in .env file")
         return
 
     analyzer = TwitchAnalyzer(TWITCH_ID=TWITCH_ID, TWITCH_SECRET=TWITCH_SECRET)
@@ -814,19 +814,19 @@ def quick_smoke_test(clip_url=None, vod_url=None, live_channel=None):
     try:
         print("1. Testing authentication...")
         assert analyzer.access_token is not None, "Should have access token"
-        print(f"✓ Authenticated: Token {analyzer.access_token[:20]}...")
+        print("Authenticated")
 
         if clip_url:
             print(f"\n2. Testing clip processing: {clip_url}")
             result = analyzer.process_clip(clip_url)
-            print(f"✓ Clip processed: {result['metadata'].get('title', 'Unknown')[:50]}...")
+            print(f"Clip processed: {result['metadata'].get('title', 'Unknown')[:50]}...")
             print(f"  Duration: {result['metadata'].get('duration', 0):.1f}s")
             print(f"  Views: {result['metadata'].get('view_count', 'N/A')}")
 
         if vod_url:
             print(f"\n3. Testing VOD metadata: {vod_url}")
             metadata = analyzer.extract_metadata(vod_url)
-            print(f"✓ VOD metadata: {metadata.get('title', 'Unknown')[:50]}...")
+            print(f"VOD metadata: {metadata.get('title', 'Unknown')[:50]}...")
             print(f"  Duration: {metadata.get('duration', 0) / 3600:.1f}h")
             print(f"  Streamer: {metadata.get('uploader', 'N/A')}")
 
@@ -834,16 +834,16 @@ def quick_smoke_test(clip_url=None, vod_url=None, live_channel=None):
             print(f"\n4. Testing live detection: {live_channel}")
             stream_info = analyzer.is_channel_live(live_channel)
             if stream_info:
-                print(f"✓ {live_channel} is LIVE!")
+                print(f"{live_channel} is LIVE!")
                 print(f"  Title: {stream_info.get('title', 'N/A')}")
                 print(f"  Viewers: {stream_info.get('viewer_count', 0):,}")
             else:
                 print(f"  {live_channel} is offline")
 
-        print("\n✅ Twitch smoke test passed!")
+        print("\nTwitch smoke test passed!")
 
     except Exception as e:
-        print(f"❌ Smoke test failed: {e}")
+        print(f"Smoke test failed: {e}")
         import traceback
         traceback.print_exc()
     finally:
@@ -862,12 +862,12 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if not TWITCH_AVAILABLE:
-        print("❌ TwitchAnalyzer not found. Make sure twitCV.py is in your path.")
+        print("TwitchAnalyzer not found. Make sure twitCV.py is in your path.")
         sys.exit(1)
 
     # Check if credentials are available
     if not TWITCH_ID or not TWITCH_SECRET:
-        print("❌ Twitch credentials not found!")
+        print("Twitch credentials not found!")
         print("   Make sure you have a .env file with:")
         print("   TWITCH_ID=your_client_id")
         print("   TWITCH_SECRET=your_client_secret")
@@ -887,11 +887,11 @@ if __name__ == "__main__":
         try:
             tester.test_live_stream_with_stop()
         except KeyboardInterrupt:
-            print("\n\n⏹️  Test interrupted by user")
+            print("\n\nTest interrupted by user")
         except Exception as e:
-            print(f"\n❌ Live stop test failed: {e}")
+            print(f"\nLive stop test failed: {e}")
 
-        print("\n✅ Live stop test completed!")
+        print("\nLive stop test completed!")
         sys.exit(0)
 
     if args.quick:

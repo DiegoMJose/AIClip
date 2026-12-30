@@ -396,8 +396,8 @@ def trace_child_segments(child_node, db, headers=None, force=False, confirm=True
                 # NOT a skippable window: audio decoding is broken, so every remaining
                 # window would "miss" too and the child would be filed as no_source.
                 raise
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"   window at {t:.0f}s skipped: {type(e).__name__}: {e}")
             finally:
                 try:
                     os.remove(wf)

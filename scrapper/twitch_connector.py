@@ -9,7 +9,7 @@ used to score the cross-platform aligner later.
 
 Populates media_nodes (VOD + clip) and media_edges (offset, confidence=1.0,
 method='twitch_native'). No video download / fingerprinting here — the offset is
-native; fingerprinting of VOD windows happens in the M3 miner.
+native; fingerprinting of VOD windows happens in miner.py.
 """
 # --- path bootstrap: find sibling scrapper modules + shared src/ modules ---
 import os as _os, sys as _sys

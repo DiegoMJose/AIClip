@@ -14,7 +14,7 @@ except ImportError:
     Vector = None
     _HAS_PGVECTOR = False
 
-# Number of numeric f_* features in deeplearning.build_fingerprint (the vector dim).
+# Number of numeric f_* features in fingerprint.build_fingerprint (the vector dim).
 FINGERPRINT_DIM = 32
 _VEC = Vector(FINGERPRINT_DIM) if _HAS_PGVECTOR else JSON  # similarity vector type
 
@@ -235,7 +235,7 @@ class Clip(Base):
     visual_features = Column(JSON)
     audio_features = Column(JSON)
     text_analysis = Column(JSON)
-    # Consolidated multi-modal fingerprint (deeplearning.build_fingerprint): the
+    # Consolidated multi-modal fingerprint (fingerprint.build_fingerprint): the
     # 32 numeric f_* features + transcript/OCR text + chat. The canonical ML input,
     # DB record, and similarity source.
     fingerprint = Column(JSON)
@@ -495,7 +495,7 @@ class FeatureSnapshot(Base):
 # MEDIA-GRAPH DOMAIN — the cross-platform training corpus (separate from the
 # product pipeline above). Nodes = ANY scraped media (Twitch VOD, YouTube video,
 # Short, TikTok); edges = "derived from" (a clip → the source window it came from).
-# This is where the aligner writes; M3 reads it to build (X, y).
+# This is where the aligner writes; miner.py reads it to build (X, y).
 # ===========================================================================
 class MediaNode(Base):
     """One scraped media item on any platform, with its fingerprints + a soft-metric
@@ -570,7 +570,7 @@ class MediaEdge(Base):
 class TrainingExample(Base):
     """One mined (X, y) row: a fingerprinted SOURCE WINDOW + its label. Positives =
     windows that became a clip (label from the clip's relative views); negatives =
-    sampled un-clipped windows. The M4 trainer READS these; the miner only WRITES
+    sampled un-clipped windows. The ranker trainer READS these; the miner only WRITES
     them — no training happens at mine time. Platform-agnostic (Twitch now,
     YouTube/TikTok once their edges exist)."""
     __tablename__ = 'training_examples'
@@ -604,7 +604,7 @@ class LandmarkIndex(Base):
     source_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
     t_seconds = Column(Float, nullable=False)
     __table_args__ = (
-        Index('idx_landmark_hash', 'hash'),          # the lookup index (the magic)
+        Index('idx_landmark_hash', 'hash'),          # fingerprint lookup
         Index('idx_landmark_source', 'source_id'),   # so we can tell if a source is indexed
     )
 
@@ -638,7 +638,7 @@ def create_database_engine(db_url: str = "postgresql+psycopg://localhost/viral_c
 # Method to create all tables that I previously had coded above
 def create_tables(engine):
     Base.metadata.create_all(engine)
-    print("✅ All tables created successfully!")
+    print("All tables created successfully!")
 
 
 # Creating a database session that executes queries
@@ -699,7 +699,7 @@ def add_creator_with_accounts(creator_name: str, platform_accounts: list, sessio
     # Check if creator already exists
     existing_creator = session.query(Creator).filter_by(name=creator_name).first()
     if existing_creator:
-        print(f"👤 Creator {creator_name} already exists, skipping...")
+        print(f"Creator {creator_name} already exists, skipping...")
         return existing_creator
 
     # Create the creator/brand
@@ -727,9 +727,9 @@ def add_creator_with_accounts(creator_name: str, platform_accounts: list, sessio
                     display_name=account_data.get("display_name", account_data["username"])
                 )
                 session.add(streamer)
-                print(f"📱 Added {account_data['platform']} account: {account_data['username']}")
+                print(f"Added {account_data['platform']} account: {account_data['username']}")
             else:
-                print(f"📱 Account {account_data['username']} on {account_data['platform']} already exists, skipping...")
+                print(f"Account {account_data['username']} on {account_data['platform']} already exists, skipping...")
 
     session.commit()
     return creator
@@ -849,7 +849,7 @@ def find_similar_clips(clip_id: str, session, theme_type: str = None):
 if __name__ == "__main__":
     # Test database creation
     try:
-        print("🏗️ Creating enhanced database schema...")
+        print("Creating enhanced database schema...")
         db_engine = create_database_engine()
         create_tables(db_engine)
 
@@ -869,15 +869,15 @@ if __name__ == "__main__":
             if not existing_platform:
                 test_platform = Platform(**platform_data)
                 db_session.add(test_platform)
-                print(f"📱 Added platform: {platform_data['name']}")
+                print(f"Added platform: {platform_data['name']}")
             else:
-                print(f"📱 Platform {platform_data['name']} already exists, skipping...")
+                print(f"Platform {platform_data['name']} already exists, skipping...")
 
         db_session.commit()
-        print("📱 Sample platforms added!")
+        print("Sample platforms added!")
 
         # Example: Add KaiCenat with multiple platform accounts
-        print("👤 Adding KaiCenat with multiple accounts...")
+        print("Adding KaiCenat with multiple accounts...")
         add_creator_with_accounts("KaiCenat", [
             {"platform": "twitch", "username": "kaicenat", "followers": 100000},
             {"platform": "tiktok", "username": "kai_cenat", "followers": 5000000},
@@ -885,17 +885,17 @@ if __name__ == "__main__":
         ], db_session)
 
         # Example: Add MrBeast
-        print("👤 Adding MrBeast with multiple accounts...")
+        print("Adding MrBeast with multiple accounts...")
         add_creator_with_accounts("MrBeast", [
             {"platform": "youtube", "username": "MrBeast", "followers": 200000000},
             {"platform": "tiktok", "username": "mrbeast", "followers": 90000000},
             {"platform": "twitch", "username": "MrBeast", "followers": 500000}
         ], db_session)
 
-        print("✅ Sample creators and platforms added!")
+        print("Sample creators and platforms added!")
         db_session.close()
     except Exception as e:
-        print(f"❌ Error: {e}")
+        print(f"Error: {e}")
         import traceback
 
         traceback.print_exc()

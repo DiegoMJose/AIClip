@@ -12,13 +12,13 @@ def test_internet_connection():
         # HTTP CODE: 200 = Success, 300 = Redirect, 400 = No Permission 500 = Server Issue
         if response.status_code == 200:
             # If you get HTTP requests of 200, you get various JS information
-            print("✅ Internet connection working!")
+            print("Internet connection working!")
             print(f"Response: {response.json()}")
         else:
             # Else print out error
-            print("❌ HTTP request failed")
+            print("HTTP request failed")
     except Exception as e:
-        print(f"❌ Error: {e}")
+        print(f"Error: {e}")
 
 
 def test_file_operations():
@@ -42,15 +42,15 @@ def test_file_operations():
             # Parse JSON content back into Python
             data = json.load(f)
         # Properly print data as python format
-        print("✅ File operations working!")
+        print("File operations working!")
         print(f"Data: {data}")
 
     except Exception as e:
-        print(f"❌ File error: {e}")
+        print(f"File error: {e}")
 
 # When running it print's out text messages and tests to see if file operations and internet works
 if __name__ == "__main__":
-    print("🚀 Testing development environment...")
+    print("Testing development environment...")
     test_internet_connection()
     test_file_operations()
-    print("🎉 Setup complete! Ready for Week 1.")
+    print("Setup complete! Ready for Week 1.")

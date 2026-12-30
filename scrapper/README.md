@@ -6,7 +6,7 @@ DB. It is **separate from the product** (`../src/`), which finds suggested clips
 a creator's own video.
 
 ## The two pipelines (what's used by what)
-- **Product (in `../src/`)** — `analyzer.py` + `deeplearning.py`: take a video → rank
+- **Product (in `../src/`)** — `analyzer.py`, `suggestions.py` and `ranker.py`: take a video → rank
   moments → suggest clips. ("the regular miner that searches the DB for suggested clips")
 - **Corpus (here in `scrapper/`)** — scrape → trace → verify → mine into `(X, y)`.
 

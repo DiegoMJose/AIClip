@@ -70,14 +70,14 @@ class VideoAnalyzerTester:
             try:
                 test_func()
                 self.test_results["passed"] += 1
-                print(f"✓ {test_name} PASSED")
+                print(f"{test_name} PASSED")
             except AssertionError as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} FAILED: {e}")
+                print(f"{test_name} FAILED: {e}")
                 self.test_results["errors"].append(f"{test_name}: {e}")
             except Exception as e:
                 self.test_results["failed"] += 1
-                print(f"✗ {test_name} ERROR: {e}")
+                print(f"{test_name} ERROR: {e}")
                 self.test_results["errors"].append(f"{test_name}: {str(e)[:100]}")
             time.sleep(1)  # Rate limiting
 
@@ -117,7 +117,7 @@ class VideoAnalyzerTester:
         assert isinstance(metadata['duration'], (int, float)), "Duration should be numeric"
         assert metadata['duration'] > 0, "Duration should be positive"
 
-        print(f"✓ Extracted metadata: {metadata['title']}")
+        print(f"Extracted metadata: {metadata['title']}")
         analyzer.cleanup()
 
     def test_single_video_processing(self):
@@ -140,7 +140,7 @@ class VideoAnalyzerTester:
         assert 'video_size_mb' in metadata, "Metadata should include video_size_mb"
         assert metadata['video_size_mb'] > 0, "Video size should be positive"
 
-        print(f"✓ Processed video: {video_path.name} ({metadata['video_size_mb']} MB)")
+        print(f"Processed video: {video_path.name} ({metadata['video_size_mb']} MB)")
         analyzer.cleanup()
 
     def test_audio_extraction(self):
@@ -162,7 +162,7 @@ class VideoAnalyzerTester:
         # Check WAV header (RIFF header)
         assert audio_data[:4] == b'RIFF', "WAV file should have RIFF header"
 
-        print(f"✓ Extracted audio: {len(audio_data) / 1024:.1f} KB")
+        print(f"Extracted audio: {len(audio_data) / 1024:.1f} KB")
         analyzer.cleanup()
 
     def test_video_analysis(self):
@@ -191,7 +191,7 @@ class VideoAnalyzerTester:
         assert 'duration_seconds' in video_info, "Should have duration"
         assert video_info['duration_seconds'] > 0, "Duration should be positive"
 
-        print(f"✓ Video analysis complete: {video_info['frames_analyzed']} frames analyzed")
+        print(f"Video analysis complete: {video_info['frames_analyzed']} frames analyzed")
         analyzer.cleanup()
 
     def test_audio_analysis(self):
@@ -215,7 +215,7 @@ class VideoAnalyzerTester:
         assert audio_info['duration_seconds'] > 0, "Audio duration should be positive"
         assert audio_info['sample_rate'] == 22050, "Sample rate should match parameter"
 
-        print(f"✓ Audio analysis complete: {audio_info['duration_seconds']:.1f}s analyzed")
+        print(f"Audio analysis complete: {audio_info['duration_seconds']:.1f}s analyzed")
         analyzer.cleanup()
 
     def test_multiple_videos(self):
@@ -236,7 +236,7 @@ class VideoAnalyzerTester:
             assert audio_bytesio is not None, f"Audio {i} should not be None"
             assert 'title' in metadata, f"Metadata {i} should have title"
 
-        print(f"✓ Processed {len(results)} videos successfully")
+        print(f"Processed {len(results)} videos successfully")
         analyzer.cleanup()
 
     def test_cleanup(self):
@@ -260,7 +260,7 @@ class VideoAnalyzerTester:
             assert len(analyzer.video_entries) == 0, "Video entries should be cleared"
             assert len(analyzer.downloaded_files) == 0, "Downloaded files list should be cleared"
 
-            print("✓ Cleanup completed successfully")
+            print("Cleanup completed successfully")
 
     def test_error_handling(self):
         """Test error handling for invalid inputs"""
@@ -272,14 +272,14 @@ class VideoAnalyzerTester:
             analyzer.extract_metadata("https://invalid.url.that.does.not.exist")
             assert False, "Should raise exception for invalid URL"
         except Exception as e:
-            print(f"✓ Correctly handled invalid URL: {type(e).__name__}")
+            print(f"Correctly handled invalid URL: {type(e).__name__}")
 
         # Test invalid file path for audio extraction
         try:
             analyzer.extract_audio_to_bytesio(Path("/nonexistent/file.mp4"))
             assert False, "Should raise exception for non-existent file"
         except Exception as e:
-            print(f"✓ Correctly handled non-existent file: {type(e).__name__}")
+            print(f"Correctly handled non-existent file: {type(e).__name__}")
 
         analyzer.cleanup()
 
@@ -315,7 +315,7 @@ class VideoAnalyzerTester:
             if files:
                 print(f"Note: {len(files)} files remain in temp dir")
 
-        print("✓ Resource management test completed")
+        print("Resource management test completed")
 
     def print_summary(self):
         """Print test summary"""
@@ -333,9 +333,9 @@ class VideoAnalyzerTester:
 
         print("\n" + "=" * 60)
         if self.test_results['failed'] == 0:
-            print("✅ ALL TESTS PASSED!")
+            print("ALL TESTS PASSED!")
         else:
-            print(f"❌ {self.test_results['failed']} TESTS FAILED")
+            print(f"{self.test_results['failed']} TESTS FAILED")
         print("=" * 60)
 
         # Save results to file
@@ -356,20 +356,20 @@ def quick_test(url=None):
     try:
         # Quick metadata test - FIXED: Use the url parameter
         metadata = analyzer.extract_metadata(url)
-        print(f"✓ Metadata extracted: {metadata['title'][:50]}...")
+        print(f"Metadata extracted: {metadata['title'][:50]}...")
 
         # Quick download test (small video) - FIXED: Use the url parameter
         video_path = analyzer.download_video(url)
-        print(f"✓ Video downloaded: {video_path.name}")
+        print(f"Video downloaded: {video_path.name}")
 
         # Quick audio extraction
         audio_bytesio = analyzer.extract_audio_to_bytesio(video_path)
-        print(f"✓ Audio extracted: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
+        print(f"Audio extracted: {len(audio_bytesio.getvalue()) / 1024:.1f} KB")
 
-        print("\n✅ Smoke test passed!")
+        print("\nSmoke test passed!")
 
     except Exception as e:
-        print(f"❌ Smoke test failed: {e}")
+        print(f"Smoke test failed: {e}")
         import traceback
         traceback.print_exc()
 

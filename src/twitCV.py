@@ -143,7 +143,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         signal.signal(signal.SIGINT, self.signal_handler)
         signal.signal(signal.SIGTERM, self.signal_handler)
 
-        print(f"✅ TwitchAnalyzer initialized")
+        print(f"TwitchAnalyzer initialized")
         print(f"   Temp directory: {self.temp_dir}")
         print(f"   API authenticated: {'Yes' if self.access_token else 'No'}")
 
@@ -161,12 +161,12 @@ class TwitchAnalyzer(BaseAnalyzer):
 
     def signal_handler(self, signum, frame):
         # Handles Control + C
-        print("\n⏹️  Stop signal received (Ctrl+C)")
+        print("\nStop signal received (Ctrl+C)")
         print("   Finishing current segment and saving data...")
         self.stop_event.set()
 
     def stop_recording(self):
-        print("⏹️  Stop requested programmatically")
+        print("Stop requested programmatically")
         self.stop_event.set()
 
     def cleanup(self):
@@ -174,35 +174,28 @@ class TwitchAnalyzer(BaseAnalyzer):
         if hasattr(self, 'downloaded_files'):
             for file_path in self.downloaded_files:
                 try:
-                    if file_path.exists():
-                        file_path.unlink()
-                except Exception:
-                    pass
+                    file_path.unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"Could not delete {file_path}: {e}")
 
         if hasattr(self, 'segmented_vods'):
             for url, segmented_vod in self.segmented_vods.items():
                 for segment in segmented_vod.traverse_segments():
                     if segment.audio_bytesio is not None:
-                        try:
-                            segment.audio_bytesio.close()
-                        except Exception:
-                            pass
+                        segment.audio_bytesio.close()
 
         if hasattr(self, 'video_entries'):
             for video_entry in self.video_entries:
                 audio_bytesio = video_entry[1] if len(video_entry) > 1 else None
                 if audio_bytesio is not None:
-                    try:
-                        audio_bytesio.close()
-                    except Exception:
-                        pass
+                    audio_bytesio.close()
 
         if hasattr(self, 'cleanup_temp') and self.cleanup_temp:
             if hasattr(self, 'temp_dir') and self.temp_dir.exists():
                 try:
                     shutil.rmtree(self.temp_dir)
-                except Exception:
-                    pass
+                except OSError as e:
+                    print(f"Could not delete {self.temp_dir}: {e}")
 
     def get_oauth_token(self) -> None:
         # Set parameters
@@ -214,13 +207,13 @@ class TwitchAnalyzer(BaseAnalyzer):
         }
         # Try to access Twitch API, raise errors also
         try:
-            print("🔐 Authenticating with Twitch API...")
+            print("Authenticating with Twitch API...")
             response = requests.post(auth_url, params=params, timeout=10)
             response.raise_for_status()  # Raise exception for bad status codes
 
             token_data = response.json()
             self.access_token = token_data['access_token']
-            print(f"✅ Twitch OAuth token obtained (expires in {token_data.get('expires_in', 0)}s)")
+            print(f"Twitch OAuth token obtained (expires in {token_data.get('expires_in', 0)}s)")
 
         except requests.exceptions.RequestException as e:
             raise Exception(f"Failed to get Twitch OAuth token. Check your credentials. Error: {str(e)}")
@@ -245,7 +238,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         except requests.exceptions.HTTPError as e:
             if response.status_code == 401:
                 # Token expired, try to refresh
-                print("🔄 Access token expired, refreshing...")
+                print("Access token expired, refreshing...")
                 self.get_oauth_token()
                 # Retry with new token
                 headers['Authorization'] = f'Bearer {self.access_token}'
@@ -517,7 +510,7 @@ class TwitchAnalyzer(BaseAnalyzer):
 
             output_path = self.temp_dir / filename
 
-            print(f"⬇️  Downloading {content_type} segment {segment_index}...")
+            print(f"Downloading {content_type} segment {segment_index}...")
 
             # Format selection. VOD segments are for ANALYSIS only -- we downscale
             # to ~320px and sample ~2fps anyway, so pulling 1080p60 is pure waste
@@ -571,13 +564,13 @@ class TwitchAnalyzer(BaseAnalyzer):
             file_size_mb = output_path.stat().st_size / (1024 * 1024)
             self.downloaded_files.append(output_path)
 
-            print(f"✅ Downloaded: {filename} ({file_size_mb:.1f} MB)")
+            print(f"Downloaded: {filename} ({file_size_mb:.1f} MB)")
             return output_path
 
         except subprocess.TimeoutExpired:
             raise Exception(f"Download timed out after {timeout} seconds")
         except Exception as e:
-            raise Exception(f"❌ Failed to download content: {str(e)}")
+            raise Exception(f"Failed to download content: {str(e)}")
 
     def process_vod_with_pipeline(self, url: str, total_hours: int = 2, segment_minutes: int = 30,
                                   max_segments: Optional[int] = None):
@@ -671,7 +664,7 @@ class TwitchAnalyzer(BaseAnalyzer):
                             self.save_vod_progress(segmented_vod)
 
                     except Exception as e:
-                        print(f"   ❌ Segment {segment_index} failed: {e}")
+                        print(f"   Segment {segment_index} failed: {e}")
                         # Continue with next segment instead of failing entirely
 
                 else:
@@ -699,9 +692,9 @@ class TwitchAnalyzer(BaseAnalyzer):
                         self.analyze_segment(segment)
                         segmented_vod.add_segment(segment)
                 except Exception as e:
-                    print(f"   ❌ Final segment failed: {e}")
+                    print(f"   Final segment failed: {e}")
 
-        print(f"\n✅ VOD pipeline complete!")
+        print(f"\nVOD pipeline complete!")
         print(f"   Processed {segmented_vod.segments_count} segments")
         print(f"   Total analyzed: {segmented_vod.get_total_analyzed_duration() / 3600:.1f}h")
 
@@ -748,7 +741,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         with open(results_file, 'w') as f:
             json.dump(results, f, indent=2)
 
-        print(f"✅ Clip analysis complete!")
+        print(f"Clip analysis complete!")
         print(f"   Results saved to {results_file}")
 
         return results
@@ -757,7 +750,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         progress_file = self.temp_dir / f"vod_progress_{time.time()}.json"
         with open(progress_file, 'w') as f:
             json.dump(segmented_vod.to_dict(), f, indent=2)
-        print(f"   💾 Progress saved to {progress_file.name}")
+        print(f"   Progress saved to {progress_file.name}")
 
     def generate_vod_summary(self, segmented_vod: SegmentedVOD) -> Dict[str, Any]:
         segments = segmented_vod.get_segments()
@@ -846,10 +839,10 @@ class TwitchAnalyzer(BaseAnalyzer):
         }
         with open(results_file, 'w') as f:
             json.dump(results, f, indent=2)
-        print(f"   📊 Final results saved to {results_file}")
+        print(f"   Final results saved to {results_file}")
 
     def analyze_segment(self, segment: VideoSegment) -> Dict[str, Any]:
-        print(f"🔍 Analyzing segment {segment.segment_index}...")
+        print(f"Analyzing segment {segment.segment_index}...")
 
         try:
             # 1. Extract audio (same as TikTokAnalyzer)
@@ -874,11 +867,11 @@ class TwitchAnalyzer(BaseAnalyzer):
                 'audio_analysis': audio_analysis
             }
 
-            print(f"✅ Segment {segment.segment_index} analyzed")
+            print(f"Segment {segment.segment_index} analyzed")
             return segment.analysis
 
         except Exception as e:
-            print(f"❌ Failed to analyze segment {segment.segment_index}: {e}")
+            print(f"Failed to analyze segment {segment.segment_index}: {e}")
             segment.analysis = {'error': str(e)}
             return segment.analysis
 
@@ -901,17 +894,17 @@ class TwitchAnalyzer(BaseAnalyzer):
 
             if stream_data.get('data') and len(stream_data['data']) > 0:
                 stream_info = stream_data['data'][0]
-                print(f"✅ {channel_name} is LIVE!")
+                print(f"{channel_name} is LIVE!")
                 print(f"   Title: {stream_info.get('title', 'N/A')}")
                 print(f"   Viewers: {stream_info.get('viewer_count', 0):,}")
                 print(f"   Game: {stream_info.get('game_name', 'N/A')}")
                 return stream_info
             else:
-                print(f"📴 {channel_name} is offline")
+                print(f"{channel_name} is offline")
                 return None
 
         except Exception as e:
-            print(f"❌ Error checking {channel_name}: {e}")
+            print(f"Error checking {channel_name}: {e}")
             return None
 
     def wait_for_stream_start(self, channel_name: str, check_interval: int = 60, max_wait_minutes: int = 120) -> Optional[Dict]:
@@ -933,7 +926,7 @@ class TwitchAnalyzer(BaseAnalyzer):
             print(f"   Still offline... ({remaining} min remaining)")
             time.sleep(check_interval)
 
-        print(f"⏰ Timeout: {channel_name} didn't go live in {max_wait_minutes} min")
+        print(f"Timeout: {channel_name} didn't go live in {max_wait_minutes} min")
         return None
 
     def record_live_segment(self, channel_name: str, duration_minutes: int, segment_index: int) -> Optional[Path]:
@@ -941,7 +934,7 @@ class TwitchAnalyzer(BaseAnalyzer):
             filename = f"live_{channel_name}_seg{segment_index:03d}.mp4"
             output_path = self.temp_dir / filename
 
-            print(f"🔴 Recording live segment {segment_index} ({duration_minutes} min)...")
+            print(f"Recording live segment {segment_index} ({duration_minutes} min)...")
 
             # Build streamlink command
             channel_url = f"https://www.twitch.tv/{channel_name}"
@@ -1004,7 +997,7 @@ class TwitchAnalyzer(BaseAnalyzer):
 
             # Verify file exists and has content
             if not output_path.exists():
-                print(f"   ❌ Recording file not created")
+                print(f"   Recording file not created")
                 return None
 
             file_size_mb = output_path.stat().st_size / (1024 * 1024)
@@ -1012,20 +1005,20 @@ class TwitchAnalyzer(BaseAnalyzer):
 
             # Check if file is too small (< 1MB = probably failed)
             if file_size_mb < 0.5:
-                print(f"   ❌ Recording too small ({file_size_mb:.2f} MB)")
+                print(f"   Recording too small ({file_size_mb:.2f} MB)")
                 output_path.unlink()  # Delete bad file
                 return None
 
             self.downloaded_files.append(output_path)
             if actual_duration < duration_seconds * 0.9:  # Less than 90% of target
-                print(f"   ✅ Partial segment: {filename} ({file_size_mb:.1f} MB, {actual_duration:.1f}s)")
+                print(f"   Partial segment: {filename} ({file_size_mb:.1f} MB, {actual_duration:.1f}s)")
             else:
-                print(f"   ✅ Full segment: {filename} ({file_size_mb:.1f} MB)")
+                print(f"   Full segment: {filename} ({file_size_mb:.1f} MB)")
 
             return output_path
 
         except Exception as e:
-            print(f"   ❌ Recording failed: {e}")
+            print(f"   Recording failed: {e}")
             return None
 
     def process_live_stream(self, channel_name: str, segment_minutes: int = 5, wait_for_live: bool = True,
@@ -1066,7 +1059,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         segmented_vod = SegmentedVOD(channel_url, metadata)
         self.segmented_vods[channel_url] = segmented_vod
 
-        print(f"🎬 Stream started! Beginning recording pipeline...\n")
+        print(f"Stream started! Beginning recording pipeline...\n")
 
         # 2-worker pipeline: Record + Analyze in parallel
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1075,14 +1068,14 @@ class TwitchAnalyzer(BaseAnalyzer):
             stream_active = True
 
             while stream_active:
-                # ✅ Check stop event
+                # Check stop event
                 if self.stop_event.is_set():
-                    print(f"\n⏹️  Stop requested - finishing current segment...")
+                    print(f"\nStop requested - finishing current segment...")
                     break
 
                 # Check max segments limit
                 if max_segments and segment_index >= max_segments:
-                    print(f"\n📊 Reached max segments limit ({max_segments})")
+                    print(f"\nReached max segments limit ({max_segments})")
                     break
 
                 print(f"\n[Pipeline] Processing segment {segment_index + 1}")
@@ -1092,11 +1085,11 @@ class TwitchAnalyzer(BaseAnalyzer):
                     try:
                         video_path = record_future.result(timeout=segment_minutes * 60 + 120)
 
-                        # ✅ Start recording NEXT segment (Worker 1)
+                        # Start recording NEXT segment (Worker 1)
                         if stream_active and not self.stop_event.is_set():
                             # Check if stream still live
                             if not self.is_channel_live(channel_name):
-                                print(f"   📴 Stream has ended")
+                                print(f"   Stream has ended")
                                 stream_active = False
                             else:
                                 print(f"   [Worker 1] Starting recording of segment {segment_index + 2}")
@@ -1107,11 +1100,11 @@ class TwitchAnalyzer(BaseAnalyzer):
                                     segment_index + 1
                                 )
 
-                        # ✅ Analyze CURRENT segment (Worker 2)
+                        # Analyze CURRENT segment (Worker 2)
                         if video_path:
                             print(f"   [Worker 2] Analyzing segment {segment_index}")
 
-                            # ✅ Get actual duration from video file
+                            # Get actual duration from video file
                             try:
                                 import cv2
                                 cap = cv2.VideoCapture(str(video_path))
@@ -1125,7 +1118,7 @@ class TwitchAnalyzer(BaseAnalyzer):
                             except:
                                 actual_duration = segment_minutes * 60
 
-                            # ✅ Create VideoSegment with actual duration
+                            # Create VideoSegment with actual duration
                             segment = VideoSegment(
                                 segment_index=segment_index,
                                 start_time=segment_index * segment_minutes * 60,
@@ -1136,13 +1129,13 @@ class TwitchAnalyzer(BaseAnalyzer):
                             # Analyze segment
                             self.analyze_segment(segment)
 
-                            # ✅ Detect ads if enabled
+                            # Detect ads if enabled
                             if detect_ads:
                                 ad_detection = self.detect_ads_in_segment(segment)
                                 segment.analysis['ad_detection'] = ad_detection
 
                                 if ad_detection['has_ads']:
-                                    print(f"   ⚠️  Ads detected (prob: {ad_detection['ad_probability']:.0%})")
+                                    print(f"   Warning: Ads detected (prob: {ad_detection['ad_probability']:.0%})")
                                     print(f"      Indicators: {', '.join(ad_detection['ad_indicators'])}")
 
                             # Add to segmented VOD
@@ -1154,24 +1147,24 @@ class TwitchAnalyzer(BaseAnalyzer):
                             # Delete video if not keeping
                             if not keep_videos:
                                 video_path.unlink()
-                                print(f"   🗑️  Deleted video file to save space")
+                                print(f"   Deleted video file to save space")
 
                         else:
                             # Recording failed - stream probably ended
-                            print(f"   ⚠️  Recording failed - stream may have ended")
+                            print(f"   Warning: Recording failed - stream may have ended")
                             stream_active = False
                             break
 
                     except Exception as e:
-                        print(f"   ❌ Error processing segment {segment_index}: {e}")
+                        print(f"   Error processing segment {segment_index}: {e}")
                         # Check if stream still live
                         if not self.is_channel_live(channel_name):
-                            print(f"   📴 Stream confirmed ended")
+                            print(f"   Stream confirmed ended")
                             stream_active = False
                             break
 
                 else:
-                    # ✅ First segment - just start recording
+                    # First segment - just start recording
                     print(f"   [Worker 1] Starting initial recording (segment 1)")
                     record_future = executor.submit(
                         self.record_live_segment,
@@ -1182,7 +1175,7 @@ class TwitchAnalyzer(BaseAnalyzer):
 
                 segment_index += 1
 
-            # ✅ Handle final segment if any
+            # Handle final segment if any
             if record_future:
                 try:
                     video_path = record_future.result(timeout=segment_minutes * 60 + 120)
@@ -1220,13 +1213,13 @@ class TwitchAnalyzer(BaseAnalyzer):
                         if not keep_videos and video_path.exists():
                             video_path.unlink()
                 except Exception as e:
-                    print(f"   ❌ Final segment error: {e}")
+                    print(f"   Final segment error: {e}")
 
-            # ✅ ALWAYS save data (even if stopped early)
-        print(f"\n💾 Saving collected data...")
+            # ALWAYS save data (even if stopped early)
+        print(f"\nSaving collected data...")
         summary = self.generate_vod_summary(segmented_vod)
 
-        # ✅ Add ad statistics to summary
+        # Add ad statistics to summary
         if detect_ads:
             ad_segments = sum(1 for seg in segmented_vod.traverse_segments()
                               if seg.analysis.get('ad_detection', {}).get('has_ads', False))
@@ -1239,7 +1232,7 @@ class TwitchAnalyzer(BaseAnalyzer):
                 'ad_percentage': round((ad_segments / total_segments * 100), 1) if total_segments > 0 else 0
             }
 
-            print(f"\n📊 Ad Statistics:")
+            print(f"\nAd Statistics:")
             print(f"   Total segments: {total_segments}")
             print(f"   Clean segments: {total_segments - ad_segments}")
             print(f"   Ad segments: {ad_segments} ({summary['ad_statistics']['ad_percentage']}%)")
@@ -1247,7 +1240,7 @@ class TwitchAnalyzer(BaseAnalyzer):
         self.save_final_results(segmented_vod, summary)
 
         print(f"\n{'=' * 60}")
-        print(f"✅ Recording stopped")
+        print(f"Recording stopped")
         print(f"   Channel: {channel_name}")
         print(f"   Segments: {segmented_vod.segments_count}")
         print(f"   Duration: {segmented_vod.get_total_analyzed_duration() / 3600:.2f}h")
