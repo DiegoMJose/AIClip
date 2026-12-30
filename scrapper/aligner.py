@@ -38,32 +38,67 @@ _INDEX_DIR = Path(__file__).parent / "storage" / "align_index"   # cached source
 # heavy lifters audio/transcript. pose/body-activity was dropped (failed: NEG>POS).
 RELIABILITY = {"transcript": 1.0, "audio": 1.0, "motion": 0.7, "visual": 0.55}
 
+# Floors on RAW scores (VALIDATION_REPORT.md), two tiers: PROPOSING an offset alone
+# demands the strict floor (true motion scored 0.62-0.92, spurious <=0.62; random
+# pHash sim ~0.5). CORROBORATING an offset another signal anchored is safe at a
+# looser floor — a spurious signal rarely lands within tolerance of the anchor by
+# chance (measured: Twitch clip->VOD motion corr 0.60 @7s from the audio offset —
+# real, but sub-floor + out-of-tolerance under single-tier rules).
+SIGNAL_FLOOR = {"transcript": 0.30, "audio": 0.25, "motion": 0.65, "visual": 0.75}
+CORROBORATE_FLOOR = {"transcript": 0.30, "audio": 0.25, "motion": 0.50, "visual": 0.60}
+# Per-signal agreement tolerance (s): motion curves (4fps frame-diff on low-res
+# renditions) localize more coarsely than landmark audio.
+AGREE_TOL = {"transcript": 5.0, "audio": 5.0, "motion": 10.0, "visual": 5.0}
+
+# Max confidence when NO audio-independent signal (motion/visual) agrees. Audio and
+# transcript share the waveform — a swapped-in trending sound carries its own lyrics —
+# so together they can only route a match to human verify, never auto-accept.
+# (The case-15 shared-sound false positive: audio+transcript alone hit conf 1.0.)
+INDEP_CAP = 0.45
+
 
 def route(conf: float) -> str:
     return "accept" if conf >= ACCEPT else ("verify" if conf >= VERIFY else "reject")
 
 
-def fuse_signals(m: dict, agree_tol: float = 5.0) -> dict:
+def fuse_signals(m: dict, agree_tol: float = None) -> dict:
     """Fuse per-signal (offset, score) → one (offset, confidence, method).
-    Reliability-weights each signal, then combines AGREEING signals with a
-    probabilistic OR (1 - ∏(1-s)): multiple signals pointing to the same timestamp
-    reinforce; a lone noisy signal (e.g. visual on a re-encode) stays weak."""
-    sig = [(n, m.get(f"{n}_offset_s"), (m.get(f"{n}_score") or 0.0) * RELIABILITY[n])
-           for n in ("transcript", "audio", "motion", "visual")]
-    sig = [(n, o, s) for n, o, s in sig if o is not None and s > 0]
-    if not sig:
-        return {"offset": None, "confidence": 0.0, "method": None, "n_agree": 0, "detail": m}
+    A signal must clear SIGNAL_FLOOR to ANCHOR a candidate offset, and only the
+    looser CORROBORATE_FLOOR to agree with one (offset agreement is itself
+    evidence). Agreeing signals combine with a probabilistic OR (1 - ∏(1-s)),
+    EXCEPT audio+transcript, which are one correlated signal (words ride on the
+    waveform) and merge as max, not product. If no audio-independent signal
+    (motion/visual) agrees, confidence is capped at INDEP_CAP — shared-audio
+    matches can route to verify, never accept."""
+    sig = []
+    for n in ("transcript", "audio", "motion", "visual"):
+        o, s = m.get(f"{n}_offset_s"), m.get(f"{n}_score") or 0.0
+        if o is not None and s >= CORROBORATE_FLOOR[n]:
+            sig.append((n, o, s * RELIABILITY[n], s))   # weighted + raw
+    anchors = [off for n, off, _, raw in sig if raw >= SIGNAL_FLOOR[n]]
+    if not anchors:
+        return {"offset": None, "confidence": 0.0, "method": None, "n_agree": 0,
+                "independent": False, "detail": m}
     best = None
-    for _, off, _ in sig:
-        agree = [(n, o, s) for n, o, s in sig if abs(o - off) <= agree_tol]
+    for off in anchors:
+        tol = agree_tol
+        agree = [(n, o, s) for n, o, s, _ in sig
+                 if abs(o - off) <= (tol if tol is not None else AGREE_TOL[n])]
+        names = {n for n, _, _ in agree}
+        independent = bool(names & {"motion", "visual"})
+        waveform = [s for n, _, s in agree if n in ("audio", "transcript")]
+        groups = ([max(waveform)] if waveform else []) \
+            + [s for n, _, s in agree if n in ("motion", "visual")]
         prod = 1.0
-        for _, _, s in agree:
+        for s in groups:
             prod *= (1.0 - min(0.99, s))
         conf = 1.0 - prod
-        cand = {"offset": float(np.median([o for _, o, s in agree])),
+        if not independent:
+            conf = min(conf, INDEP_CAP)
+        cand = {"offset": float(np.median([o for _, o, _ in agree])),
                 "confidence": round(conf, 3),
-                "method": "+".join(sorted(n for n, _, _ in agree)),
-                "n_agree": len(agree), "detail": m}
+                "method": "+".join(sorted(names)),
+                "n_agree": len(agree), "independent": independent, "detail": m}
         if best is None or cand["confidence"] > best["confidence"]:
             best = cand
     return best

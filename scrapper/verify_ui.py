@@ -90,7 +90,8 @@ def index():
                 continue
             o = int(e.offset_seconds or 0)
             rows += ROW.format(
-                ctitle=(c.title or "clip")[:70], method=e.method or "?",
+                ctitle=(c.title or "clip")[:70],
+                method=(e.method or "?") + (f" · {e.relation}" if e.relation else ""),
                 conf=e.confidence or 0.0, curl=c.url, cplat=c.platform,
                 cviews=f"{c.views:,}" if c.views else "?",
                 slink=_source_link(s, o), stitle=(s.title or "source")[:40],

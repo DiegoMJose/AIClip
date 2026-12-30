@@ -119,6 +119,32 @@ sources), but not a sound shared by 2–49 sources. The fix must be in fusion:
 5. Keep negatives clean at scale: re-run cases 13–15 after any fusion change;
    case 15 is the regression test for the fix.
 
+## Addendum (2026-07-14): fixes applied + regression results
+
+Recommendations 2 and 3 were implemented after the initial run:
+
+- **`fuse_signals` rework** (`aligner.py`): per-signal floors (`SIGNAL_FLOOR`:
+  audio 0.25, transcript 0.30, motion 0.65, visual 0.75) — a floored signal can
+  neither propose nor corroborate; audio+transcript merge as ONE correlated signal
+  (max, not product) since words ride on the waveform; and if no audio-independent
+  signal (motion/visual) agrees, confidence is capped at `INDEP_CAP=0.45` — below
+  both accept thresholds, so waveform-only matches route to human verify at most.
+- **Canonical-source ranking** (`shazam.py`): new `pick_canonical` — if the top
+  `find_source` hit is a derived copy (clip/short) but a long-form source
+  (vod/video) is within `CANONICAL_RATIO=0.3` of its evidence, the edge targets
+  the long-form; the outranked duplicate is recorded in `detail.outranked_duplicate`.
+
+Regression on real media (same construction as the original cases):
+
+| Check | Result |
+|---|---|
+| R1 shared sound end-to-end (was case 15's FALSE ACCEPT at conf 1.0) | **REJECTED** — capped at 0.45, `method=audio+transcript`, `independent=false` → PASS |
+| R2 re-encode true positive | accept at conf 0.99, all 4 signals, offset err 0.02s → PASS (no recall loss) |
+| R2 audio-swap true positive | accept at conf 0.854 via `motion+visual`, offset err 1.4s → PASS |
+| R3 canonical ranking, both case-1 sibling-outranked clips | both now pick the **parent VOD** (offsets 377.0 exact / 1587 vs 1591 = 4s), duplicate recorded → PASS |
+
+Case 15 is now the standing regression test for any future change to signal fusion.
+
 ## Hygiene
 
 - DB: test node + its landmark rows deleted; motion curves added to S1–S3 for

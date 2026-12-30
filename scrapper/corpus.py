@@ -21,7 +21,7 @@ for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
 from database_models import MediaNode, MediaEdge
 from twitch_connector import ingest_creator_vods, connect_recent_clips
 from youtube_scraper import scrape_youtube_channel, refresh_missing_views
-from shazam import index_source_landmarks, index_source_transcript, trace_child
+from shazam import index_source_landmarks, index_source_transcript, trace_child_segments
 
 SOURCE_MIN_SECONDS = 120   # long enough to plausibly BE a source for something shorter
 
@@ -79,9 +79,12 @@ def process_creator(handle, db, twitch, apify_key=None,
     indexed = txt_indexed = 0
     for src in sources:
         try:
-            if index_source_landmarks(src, db).get("landmarks"):
+            r = index_source_landmarks(src, db)
+            if r.get("landmarks") or r.get("status") == "already_indexed":
                 indexed += 1
+                src.index_status = "done"   # keep the worker queue consistent
         except Exception as e:
+            src.index_status = "failed"
             print(f"   audio-index {src.platform}/{src.external_id} failed: {e}")
         if with_transcript:                  # opt-in: Whisper-heavy, enables TikTok audio-swap tracing
             try:
@@ -104,14 +107,22 @@ def process_creator(handle, db, twitch, apify_key=None,
     traced = no_source = failed = 0
     for c in children:
         try:
-            r = trace_child(c, db)
-            if r["status"] == "traced":
+            r = trace_child_segments(c, db)
+            if r["status"] in ("traced", "already_edged"):
                 traced += 1
+                c.trace_status = "done"     # keep the worker queue consistent
             elif r["status"] == "no_source":
                 no_source += 1
+                c.trace_status = "no_source"
             else:
                 failed += 1
-        except Exception:
+                c.trace_status = "failed"
+                # keep the REASON: 'failed' with no error reads the same as a silent miss
+                c.work_error = str(r.get("error") or r["status"])[:500]
+        except Exception as e:
             failed += 1
+            c.trace_status = "failed"
+            c.work_error = f"{type(e).__name__}: {e}"[:500]
+    db.commit()
     s.update(traced=traced, no_source=no_source, trace_failed=failed)
     return s

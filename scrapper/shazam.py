@@ -16,6 +16,7 @@ for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
     if _p not in _sys.path: _sys.path.insert(0, _p)
 import os
 import tempfile
+import subprocess
 from collections import defaultdict
 
 import zlib
@@ -34,6 +35,10 @@ HASH_SOURCE_CAP = 50  # a landmark hash in >this many sources is non-distinctive
 MIN_CONCENTRATION = 0.02  # a candidate whose matches SCATTER (near/total below this) is coincidental noise,
                           # not an aligned segment — long sources otherwise leak 25+ random matches. Observed
                           # noise ~0.005; real aligned matches are far higher, so this only culls junk.
+CANONICAL_TYPES = ("vod", "video")   # long-form originals — preferred edge targets
+CANONICAL_RATIO = 0.3     # a long-form candidate with >=30% of the top hit's evidence outranks a
+                          # 1:1 sibling duplicate (validated: true VODs carried 0.5-0.65x the
+                          # matches of an indexed sibling clip of the same moment)
 
 
 def index_source_landmarks(node, db, span=None, chunk_s=600, batch=5000):
@@ -158,6 +163,24 @@ def find_source_by_motion(clip_path, db, exclude_source_id=None, min_corr: float
     return out[:top_k]
 
 
+def pick_canonical(res, db):
+    """Choose the edge target from find_source candidates: if the top hit is a
+    derived copy (clip/short) but a LONG-FORM source is close behind, prefer the
+    long-form — a sibling clip of the same moment matches 1:1 and outranks its own
+    parent VOD on raw evidence. Returns (best, node, outranked_top_or_None)."""
+    best = res[0]
+    node = db.get(MediaNode, best["source_id"])
+    if node is None or node.media_type in CANONICAL_TYPES:
+        return best, node, None
+    strength = lambda r: r["matches"] or r.get("score") or 0.0   # audio: matches; motion: score
+    for r in res[1:]:
+        n = db.get(MediaNode, r["source_id"])
+        if (n is not None and n.media_type in CANONICAL_TYPES
+                and strength(r) >= CANONICAL_RATIO * strength(best)):
+            return r, n, best["source_id"]
+    return best, node, None
+
+
 def trace_child(child_node, db, headers=None, force=False, confirm=True, buffer=90):
     """Trace a child to its source, then CONFIRM with visual+transcript before
     accepting — kills audio-coincidence false positives (e.g. comedy skits sharing
@@ -183,7 +206,12 @@ def trace_child(child_node, db, headers=None, force=False, confirm=True, buffer=
     #    (visual rescue: reactions / trending-sound swaps where audio+words are gone but the
     #    footage on screen still moves the same way). Motion narrows only against sources that
     #    were motion-indexed; confirm still runs afterward.
-    res = find_source(f, db, exclude_source_id=child_node.id)
+    try:
+        res = find_source(f, db, exclude_source_id=child_node.id)
+    except mf.AudioDecodeError as e:
+        # audio EXISTS but would not decode -> a failure, never a silent "no_source"
+        shutil.rmtree(tmp, ignore_errors=True)
+        return {"status": "failed", "error": f"AudioDecodeError: {e}"}
     if not res:
         res = find_source_by_text(f, db, exclude_source_id=child_node.id)
     if not res:
@@ -191,8 +219,7 @@ def trace_child(child_node, db, headers=None, force=False, confirm=True, buffer=
     if not res:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"status": "no_source"}
-    best = res[0]
-    src = db.get(MediaNode, best["source_id"])
+    best, src, outranked = pick_canonical(res, db)
     if src is None:    # stale index rows (source node deleted after indexing)
         shutil.rmtree(tmp, ignore_errors=True)
         return {"status": "no_source", "stale_source_id": best["source_id"]}
@@ -215,10 +242,12 @@ def trace_child(child_node, db, headers=None, force=False, confirm=True, buffer=
         abs_off = start + cr["offset"]
         edge_conf, edge_method = cr["confidence"], "av_confirmed"   # signals listed in detail.confirm.method
         detail = {"narrow": {k: best.get(k) for k in ("matches", "score", "concentration")},
-                  "confirm": {k: cr.get(k) for k in ("confidence", "method", "n_agree")}}
+                  "confirm": {k: cr.get(k) for k in ("confidence", "method", "n_agree", "independent")}}
     else:
         abs_off, edge_conf = best["offset"], best.get("concentration", 0.0)
-        edge_method, detail = "audio_trace", best
+        edge_method, detail = "audio_trace", dict(best)
+    if outranked:      # sibling duplicate that outranked the canonical source on raw evidence
+        detail["outranked_duplicate"] = outranked
 
     db.add(MediaEdge(child_id=child_node.id, parent_id=src.id, offset_seconds=abs_off,
                      confidence=edge_conf, method=edge_method, verified=False, detail=detail))
@@ -226,6 +255,230 @@ def trace_child(child_node, db, headers=None, force=False, confirm=True, buffer=
     shutil.rmtree(tmp, ignore_errors=True)
     return {"status": "traced", "source_id": src.id, "offset": abs_off,
             "confidence": edge_conf, "method": edge_method}
+
+
+# ============================================================================
+# SEGMENT TRACING — the upgraded tracer (VALIDATION_REPORT cases 5-8). Instead of
+# sliding the WHOLE child (which dilutes compilations/reactions and reports
+# semantically wrong offsets for embedded footage), chunk the child into windows,
+# trace each window against the whole corpus, and group windows into per-source
+# SEGMENTS. Each source gets ONE edge with the segment list and a RELATION:
+#   clipped_from — the child IS a cut of that source (covers >= CONTAINER_COVERAGE)
+#   contains     — the child EMBEDS that source's footage (reaction, compilation)
+# ============================================================================
+WIN_S, HOP_S = 30.0, 15.0
+SEG_PROGRESS_TOL = 10.0    # window offsets must progress in step with child time
+MOTION_WIN_MIN = 0.65      # validated: true motion windows 0.62-0.92, spurious <=0.62
+CONTAINER_COVERAGE = 0.7   # one source covering >= this fraction of the child -> clipped_from
+LOCKSTEP_MIN = 0.85        # GLOBAL source span per second of child span. ~1.0 = a straight cut,
+                           # >1 = a multi-piece edit that skips forward (still a cut), <1 = the
+                           # source is LAGGING, i.e. playback with commentary. Coverage alone
+                           # mislabeled both real reaction videos as clipped_from.
+                           # PROVISIONAL: direction validated on controls; the exact threshold
+                           # still needs measuring against the two real reaction videos
+                           # (w2a measured ~0.83 by hand — close to this line).
+
+
+def _ffprobe_duration(path):
+    r = subprocess.run(["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
+                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def _cut_window(child_path, t, length, out):
+    # re-encode (not -c copy): frame-accurate and guarantees decodable audio per window
+    subprocess.run(["ffmpeg", "-v", "quiet", "-y", "-ss", str(t), "-i", str(child_path),
+                    "-t", str(length), "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "28", "-c:a", "aac", out], check=True, timeout=180)
+
+
+def _group_segments(hits):
+    """Group per-window hits into segments: same source, offsets progressing in step.
+    Motion-only evidence needs >=2 agreeing windows (single-window motion is noise)."""
+    segs = []
+    for h in hits:
+        last = segs[-1] if segs else None
+        if (last is not None and last["source_id"] == h["sid"]
+                and abs((h["off"] - last["_off"]) - (h["t"] - last["_t"])) <= SEG_PROGRESS_TOL):
+            last["child_end"] = h["t"] + h["win"]
+            last["_off"], last["_t"] = h["off"], h["t"]
+            last["windows"] += 1
+            last["_scores"].append(h["score"])
+            last["_by"].add(h["by"])
+        else:
+            segs.append({"source_id": h["sid"], "child_start": h["t"], "child_end": h["t"] + h["win"],
+                         "src_offset": h["off"], "windows": 1, "_win": h["win"],
+                         "_scores": [h["score"]], "_by": {h["by"]}, "_off": h["off"], "_t": h["t"]})
+    out = []
+    for s in segs:
+        s["by"] = "+".join(sorted(s.pop("_by")))
+        s["mean_score"] = round(float(np.mean(s.pop("_scores"))), 3)
+        # where the segment ENDS in the source = last window's offset + one window.
+        # Kept (not discarded) so callers can compare source span against child span —
+        # the lockstep test that separates `clipped_from` from `contains`.
+        s["src_end_offset"] = round(float(s.pop("_off")) + float(s.pop("_win")), 2)
+        s.pop("_t")
+        if "audio" in s["by"] or s["windows"] >= 2:
+            out.append(s)
+    return out
+
+
+def _confirm_segment(child_file, src, seg, tmp, buffer, headers):
+    """Fuse-confirm one segment: the child PIECE vs the downloaded source region.
+    fuse_signals caps waveform-only agreement, so shared-sound matches land in the
+    verify band here. Returns (confidence, detail) or (None, None) if it couldn't run."""
+    try:
+        piece = os.path.join(tmp, "confirm_piece.mp4")
+        plen = max(10.0, seg["child_end"] - seg["child_start"])
+        _cut_window(child_file, seg["child_start"], plen, piece)
+        start = max(0.0, seg["src_offset"] - buffer)
+        region = os.path.join(tmp, "confirm_region.mp4")
+        _ytdl_section(src.url, start, seg["src_offset"] + plen + buffer, region, headers=headers)
+        cr = align_clip_to_source(piece, region)
+        if not cr or cr.get("offset") is None:
+            return None, {"confirm_error": "no_agreeing_signals"}
+        return cr["confidence"], {k: cr.get(k) for k in ("confidence", "method", "n_agree", "independent")}
+    except Exception as e:   # confirm is best-effort, but the reason must survive
+        return None, {"confirm_error": f"{type(e).__name__}: {str(e)[:120]}"}
+
+
+def trace_child_segments(child_node, db, headers=None, force=False, confirm=True,
+                         win=WIN_S, hop=HOP_S, buffer=90, child_path=None, dry_run=False):
+    """The upgraded tracer: windowed multi-source segment mapping. Returns
+    {status, sources, results:[{source_id, relation, coverage, offset, confidence,
+    segments}]} and (unless dry_run) writes one method='segment_trace' edge per
+    source, verified=False -> human verify queue. `child_path` skips the download
+    (testing); `dry_run` computes without touching edges."""
+    if not dry_run:
+        existing = db.query(MediaEdge).filter_by(child_id=child_node.id).all()
+        if existing and not force:
+            return {"status": "already_edged"}
+        for e in existing:
+            db.delete(e)
+        if existing:
+            db.commit()
+    tmp = tempfile.mkdtemp(prefix="segtr_")
+    try:
+        f = child_path
+        if f is None:
+            f = os.path.join(tmp, "child.mp4")
+            try:
+                _ytdl(child_node.url, f, headers=headers)
+            except Exception as e:
+                return {"status": "download_failed", "error": str(e)[:200]}
+        total = _ffprobe_duration(f)
+        if total < 5:
+            return {"status": "too_short"}
+
+        # 1) NARROW per window: audio against the whole corpus, motion as fallback
+        eff_win = min(win, total)
+        hits, t = [], 0.0
+        while True:
+            wf = os.path.join(tmp, f"w{int(t)}.mp4")
+            try:
+                _cut_window(f, t, eff_win, wf)
+                res = find_source(wf, db, exclude_source_id=child_node.id)
+                if res:
+                    best, node, _ = pick_canonical(res, db)
+                    if node is not None:
+                        hits.append({"t": t, "win": eff_win, "sid": node.id, "off": best["offset"],
+                                     "by": "audio", "score": best["concentration"]})
+                else:
+                    mres = find_source_by_motion(wf, db, exclude_source_id=child_node.id,
+                                                 min_corr=MOTION_WIN_MIN)
+                    if mres:
+                        hits.append({"t": t, "win": eff_win, "sid": mres[0]["source_id"],
+                                     "off": mres[0]["offset"], "by": "motion", "score": mres[0]["score"]})
+            except mf.AudioDecodeError:
+                # NOT a skippable window: audio decoding is broken, so every remaining
+                # window would "miss" too and the child would be filed as no_source.
+                raise
+            except Exception:
+                pass
+            finally:
+                try:
+                    os.remove(wf)
+                except OSError:
+                    pass
+            t += hop
+            if t >= total - 4 or total <= eff_win:
+                break
+
+        segs = _group_segments(hits)
+        if not segs:
+            return {"status": "no_source"}
+
+        # 2) per-source aggregation: coverage -> relation; confirm the strongest segment
+        by_src = defaultdict(list)
+        for s in segs:
+            by_src[s["source_id"]].append(s)
+        results = []
+        for sid, ss in by_src.items():
+            src = db.get(MediaNode, sid)
+            if src is None:
+                continue
+            covered = sum(min(s["child_end"], total) - s["child_start"] for s in ss)
+            coverage = round(min(1.0, covered / total), 3)
+            # LOCKSTEP: coverage alone CANNOT tell a cut from a reaction — a reaction that
+            # plays the whole original also covers ~100% of its own runtime (measured: two
+            # real reaction videos scored coverage 0.99 and 1.00). The discriminator is how
+            # much SOURCE time each second of CHILD consumed: a true cut advances through the
+            # source in step with child time (~1.0), while playback with commentary pauses,
+            # so the source falls behind.
+            # Compare GLOBAL spans, never per-segment sums: summing per segment cancels the
+            # very evidence we need, because each individual playing stretch of a paused
+            # reaction is itself lockstep-1.0 — the lag lives in the GAPS BETWEEN segments.
+            # (Worked example, a real reaction: per-segment sums give 210/210 = 1.0 and
+            # mislabel it; global spans give 149/180 = 0.83 and catch it.)
+            src_lo = min(s["src_offset"] for s in ss)
+            src_hi = max(s["src_end_offset"] for s in ss)
+            child_span = max(s["child_end"] for s in ss) - min(s["child_start"] for s in ss)
+            lockstep = round((src_hi - src_lo) / child_span, 3) if child_span > 0 else 0.0
+            # A cut may SKIP FORWARD (lockstep > 1 for a multi-piece edit) but never REWINDS.
+            # Playback with commentary stalls and scrubs back, which is the giveaway.
+            ordered = sorted(ss, key=lambda s: s["child_start"])
+            rewinds = any(b["src_offset"] + SEG_PROGRESS_TOL < a["src_offset"]
+                          for a, b in zip(ordered, ordered[1:]))
+            relation = ("clipped_from"
+                        if (coverage >= CONTAINER_COVERAGE
+                            and lockstep >= LOCKSTEP_MIN and not rewinds)
+                        else "contains")
+            strongest = max(ss, key=lambda s: (s["windows"], s["mean_score"]))
+            conf, cdetail = (_confirm_segment(f, src, strongest, tmp, buffer, headers)
+                             if confirm else (None, None))
+            if conf is None:
+                # structural evidence only: multi-window progressing offsets are strong,
+                # a single window stays in the verify band
+                structural = strongest["mean_score"] if "audio" in strongest["by"] \
+                    else 0.7 * strongest["mean_score"]
+                conf = min(0.75 if strongest["windows"] >= 2 else 0.5, structural)
+            first = min(ss, key=lambda s: s["child_start"])
+            results.append({"source_id": sid, "relation": relation, "coverage": coverage,
+                            "lockstep": lockstep, "rewinds": rewinds,
+                            "offset": float(first["src_offset"]), "confidence": round(float(conf), 3),
+                            "segments": ss, "confirm": cdetail})
+        if not results:
+            return {"status": "no_source"}
+        results.sort(key=lambda r: r["coverage"], reverse=True)
+
+        if not dry_run:
+            for r in results:
+                db.add(MediaEdge(child_id=child_node.id, parent_id=r["source_id"],
+                                 offset_seconds=r["offset"], confidence=r["confidence"],
+                                 method="segment_trace", relation=r["relation"], verified=False,
+                                 detail={"coverage": r["coverage"], "lockstep": r["lockstep"],
+                                         "rewinds": r["rewinds"], "segments": r["segments"],
+                                         "confirm": r["confirm"]}))
+            db.commit()
+        return {"status": "traced", "sources": len(results), "results": results}
+    except mf.AudioDecodeError as e:
+        # audio present but undecodable: record FAILED (retryable) — never no_source
+        return {"status": "failed", "error": f"AudioDecodeError: {e}"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def trace_pending_children(db, limit=50, platforms=("youtube", "tiktok"), headers=None):

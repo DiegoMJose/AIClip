@@ -527,10 +527,19 @@ class MediaNode(Base):
     motion_dt = Column(Float)                # visual side NARROW (not just confirm) when audio fails (reactions)
     transcript_text = Column(Text)
     scraped_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # work queue — workers claim rows via SELECT ... FOR UPDATE SKIP LOCKED so
+    # scrape/shazam parallelize safely and resume after a crash (stale claims expire)
+    index_status = Column(String(16), default="pending")   # pending|claimed|done|failed|skip
+    trace_status = Column(String(16), default="pending")   # pending|claimed|done|no_source|failed|skip
+    index_claimed_at = Column(DateTime)
+    trace_claimed_at = Column(DateTime)
+    work_error = Column(Text)
     __table_args__ = (
         Index('idx_medianode_platform_extid', 'platform', 'external_id', unique=True),
         Index('idx_medianode_creator', 'creator_handle'),
         Index('idx_medianode_type', 'media_type'),
+        Index('idx_medianode_index_status', 'index_status'),
+        Index('idx_medianode_trace_status', 'trace_status'),
     )
 
 
@@ -545,9 +554,11 @@ class MediaEdge(Base):
     parent_id = Column(String, ForeignKey('media_nodes.id'), nullable=False)
     offset_seconds = Column(Float)           # where in the parent the child starts
     confidence = Column(Float, default=0.0)  # 0-1 (max-signal / fused)
-    method = Column(String(30))              # twitch_native | audio | visual | transcript | fused | manual
+    method = Column(String(30))              # twitch_native | audio | visual | transcript | fused | manual | segment_trace
+    relation = Column(String(20))            # clipped_from (child IS a cut of parent) |
+                                             # contains (child EMBEDS parent footage: reaction/compilation)
     verified = Column(Boolean, default=False)  # human-confirmed
-    detail = Column(JSON)                     # per-signal {offset, score}
+    detail = Column(JSON)                     # per-signal {offset, score}; segment_trace: {coverage, segments[]}
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     __table_args__ = (
         Index('idx_mediaedge_child_parent', 'child_id', 'parent_id', unique=True),

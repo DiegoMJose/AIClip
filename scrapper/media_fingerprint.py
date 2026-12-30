@@ -24,8 +24,32 @@ _HERE=_os.path.dirname(_os.path.abspath(__file__))
 for _p in (_HERE, _os.path.join(_HERE, _os.pardir, "src")):
     if _p not in _sys.path: _sys.path.insert(0, _p)
 from pathlib import Path
+import subprocess
 import numpy as np
 import cv2
+
+
+class AudioDecodeError(Exception):
+    """The file HAS an audio stream but it could not be decoded.
+
+    This is a FAILURE, and it must never be confused with "this file has no audio"
+    (a silent TikTok/GIF), which is a legitimate empty result. Collapsing the two is
+    how a broken environment produces a whole run of confident false negatives: every
+    trace returns `no_source` and the run looks like a success. Callers must record
+    this as failed/retryable work, not as "traced, found nothing"."""
+
+
+def _has_audio_stream(path) -> bool:
+    """True if the container actually carries an audio stream — the check that tells
+    a legitimately silent file from a decode failure. If ffprobe itself cannot answer,
+    assume audio IS present so the failure surfaces loudly rather than silently."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                            "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=60)
+        return "audio" in r.stdout
+    except Exception:
+        return True
 
 
 # ----------------------------------------------------------------------------
@@ -107,14 +131,20 @@ def _landmarks_from_audio(y, sr, t_offset=0.0):
 
 
 def audio_landmarks(path, sr: int = 22050):
-    """Landmarks for a short file (clip) — loads it whole. Returns [] if the file has
-    no decodable audio (silent TikTok/GIF, muted reupload) so the caller can fall back
-    to transcript/motion instead of crashing."""
+    """Landmarks for a short file (clip) — loads it whole.
+
+    Returns [] ONLY when the file genuinely carries no audio stream (silent
+    TikTok/GIF, muted reupload) so the caller can fall back to transcript/motion.
+    If audio IS present but decoding fails — broken codec, truncated download, a
+    broken librosa/numba install — raises AudioDecodeError so the caller records a
+    FAILURE instead of a silent `no_source`."""
     import librosa
     try:
         y, _ = librosa.load(str(path), sr=sr, mono=True)
-    except Exception:
-        return []
+    except Exception as e:
+        if not _has_audio_stream(path):
+            return []
+        raise AudioDecodeError(f"{path}: {type(e).__name__}: {e}") from e
     return _landmarks_from_audio(y, sr)
 
 
@@ -122,14 +152,19 @@ def audio_landmarks_chunked(path, sr: int = 22050, chunk_s: float = 600.0):
     """Landmarks for a LONG source, loaded in chunks so memory stays bounded
     (24h at once would be ~7GB — this loads ~50MB at a time). Audio-only upstream."""
     import librosa
-    dur = librosa.get_duration(path=str(path))
-    out, t = [], 0.0
-    while t < dur:
-        y, _ = librosa.load(str(path), sr=sr, mono=True, offset=t, duration=chunk_s)
-        if y.size == 0:
-            break
-        out.extend(_landmarks_from_audio(y, sr, t_offset=t))
-        t += chunk_s
+    try:
+        dur = librosa.get_duration(path=str(path))
+        out, t = [], 0.0
+        while t < dur:
+            y, _ = librosa.load(str(path), sr=sr, mono=True, offset=t, duration=chunk_s)
+            if y.size == 0:
+                break
+            out.extend(_landmarks_from_audio(y, sr, t_offset=t))
+            t += chunk_s
+    except Exception as e:      # same rule as audio_landmarks: silent file vs real failure
+        if not _has_audio_stream(path):
+            return []
+        raise AudioDecodeError(f"{path}: {type(e).__name__}: {e}") from e
     return out
 
 
